@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# builds
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+
+# local env & secrets (never commit)
+.env
+.env.*
+!.env.example
+
+# runtime data (database dumps, problem test data, logs)
+data/
+*.dump
+*.log
+*.pid
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

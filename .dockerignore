@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+**/.next
+.git
+.github
+.env
+.env.*
+!.env.example
+data
+problems
+docs
+coverage
+*.log
+*.tsbuildinfo
+scripts
+infra

@@ -1,0 +1,24 @@
+[Unit]
+Description=NPC judge worker
+After=network-online.target isolate.service
+Wants=network-online.target isolate.service
+
+[Service]
+Type=simple
+User=npc
+Group=npc
+WorkingDirectory=/opt/npc
+EnvironmentFile=/etc/npc/judge.env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/env npm run judge
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=120
+LimitNOFILE=65536
+# Do NOT set NoNewPrivileges=yes here: /usr/local/bin/isolate is setuid root
+# and needs to keep that privilege to create namespaces and cgroups.
+
+[Install]
+WantedBy=multi-user.target

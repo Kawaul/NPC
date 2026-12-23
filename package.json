@@ -1,0 +1,33 @@
+{
+  "name": "npc",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.9"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @npc/web",
+    "build": "npm run build -w @npc/web",
+    "start": "npm run start -w @npc/web",
+    "judge": "tsx apps/judge/src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "check": "npm run typecheck && npm test",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:create-user": "tsx scripts/create-user.ts",
+    "db:seed": "tsx scripts/seed-demo.ts",
+    "import-problem": "tsx scripts/import-problem.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

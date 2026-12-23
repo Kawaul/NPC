@@ -1,0 +1,20 @@
+slug: sample-a-plus-b
+title: A + B
+time_limit_ms: 2000
+memory_limit_mb: 256
+checker: token
+languages:
+  - python3
+subtasks:
+  - id: small
+    points: 30
+    tests:
+      - "01"
+      - "02"
+      - "03"
+  - id: full
+    points: 70
+    tests:
+      - "04"
+      - "05"
+      - "06"
