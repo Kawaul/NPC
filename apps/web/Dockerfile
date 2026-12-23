@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
@@ -10,7 +10,7 @@ COPY packages/problem-format/package.json packages/problem-format/package.json
 COPY packages/db/package.json packages/db/package.json
 RUN npm ci --no-audit --no-fund
 
-FROM node:24-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY=""
@@ -19,7 +19,7 @@ COPY --from=deps /repo/node_modules ./node_modules
 COPY . .
 RUN npm run build -w @npc/web
 
-FROM node:24-alpine AS runner
+FROM node:26-alpine AS runner
 WORKDIR /repo
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
