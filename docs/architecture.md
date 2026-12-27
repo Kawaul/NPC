@@ -68,6 +68,7 @@
 - `submissions`, `test_results`, `subtask_results`
 - `code_runs` (migration `002_code_runs.sql`) — งานทดสอบโค้ด: source/input/ผลลัพธ์/lease/attempts
 - `problems.languages TEXT[]` (migration `003_languages_and_indexes.sql`) — รายการภาษาที่ข้อนั้นรองรับ
+- `users.disabled_at` + `admin_audit_log` (migration `004_user_disable_and_audit.sql`) — ระงับบัญชีโดยไม่ลบประวัติ และบันทึกการกระทำของแอดมิน (append-only)
 
 index สำคัญ:
 
@@ -80,6 +81,8 @@ index สำคัญ:
 การกัน race: การสร้าง submission/run ใช้ transaction + `pg_advisory_xact_lock` ต่อผู้ใช้ (namespace 1001/1002) และล็อกต่อโจทย์
 (`hashtextextended(slug, 1003)`) ร่วมกับ `scripts/_import.ts` เพื่อไม่ให้ import เปลี่ยนเทสต์ระหว่างมีงานรอตรวจ/กำลังตรวจ;
 การสร้างรอบแข่งขันตรวจช่วงเวลาซ้อนทับและ insert ใน transaction ภายใต้ `pg_advisory_xact_lock(1004)` (`CONTEST_CREATE_LOCK_ID`)
+
+การ import โจทย์เตรียมโฟลเดอร์ทดแทนทั้งหมด (`.import-<slug>-...`) ใน filesystem เดียวกับ `data/problems` แล้วสลับด้วย `rename` กับโฟลเดอร์เดิม (`.backup-...`) ก่อน `COMMIT`; ถ้า `COMMIT` ล้มเหลวจะสลับโฟลเดอร์เดิมกลับและลบโฟลเดอร์ staging ทิ้ง (ดู `scripts/_import.ts`)
 
 ## ขนาดและประสิทธิภาพ
 

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { AdminPanel } from "@/components/AdminPanel";
 import { getSessionUser } from "@/lib/auth";
 import { getPool } from "@/lib/db";
+import { formatDateTime } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,25 @@ interface ContestRow {
   end_at: Date;
   problems: Array<{ id: string; title: string; label: string }>;
 }
+
+interface AuditRow {
+  id: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  details: Record<string, unknown>;
+  created_at: Date;
+  actor_username: string | null;
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  "user.create": "สร้างผู้ใช้",
+  "user.disable": "ระงับผู้ใช้",
+  "user.enable": "เปิดใช้งานผู้ใช้",
+  "user.reset_password": "รีเซ็ตรหัสผ่าน",
+  "contest.create": "สร้างรอบแข่งขัน",
+  "contest_problem.attach": "ผูกโจทย์เข้ากับรอบ",
+};
 
 export default async function AdminPage() {
   const user = await getSessionUser();
@@ -29,10 +49,15 @@ export default async function AdminPage() {
   }
 
   const pool = getPool();
-  const [usersRes, problemsRes, contestsRes, linksRes] = await Promise.all([
-    pool.query<{ id: string; username: string; display_name: string; role: string; created_at: Date }>(
-      "SELECT id, username, display_name, role, created_at FROM users ORDER BY id",
-    ),
+  const [usersRes, problemsRes, contestsRes, linksRes, auditRes] = await Promise.all([
+    pool.query<{
+      id: string;
+      username: string;
+      display_name: string;
+      role: string;
+      disabled_at: Date | null;
+      created_at: Date;
+    }>("SELECT id, username, display_name, role, disabled_at, created_at FROM users ORDER BY id"),
     pool.query<{ id: string; slug: string; title: string }>(
       "SELECT id, slug, title FROM problems ORDER BY slug",
     ),
@@ -43,6 +68,14 @@ export default async function AdminPage() {
       `SELECT cp.contest_id, cp.problem_id, cp.label, p.title
        FROM contest_problems cp JOIN problems p ON p.id = cp.problem_id
        ORDER BY cp.label, p.id`,
+    ),
+    pool.query<AuditRow>(
+      `SELECT a.id, a.action, a.target_type, a.target_id, a.details, a.created_at,
+              u.username AS actor_username
+       FROM admin_audit_log a
+       LEFT JOIN users u ON u.id = a.actor_user_id
+       ORDER BY a.created_at DESC, a.id DESC
+       LIMIT 50`,
     ),
   ]);
 
@@ -66,11 +99,13 @@ export default async function AdminPage() {
       </div>
 
       <AdminPanel
+        currentUserId={user.id}
         users={usersRes.rows.map((u) => ({
           id: Number(u.id),
           username: u.username,
           displayName: u.display_name,
           role: u.role,
+          disabled: u.disabled_at !== null,
         }))}
         problems={problemsRes.rows.map((p) => ({
           id: Number(p.id),
@@ -88,6 +123,45 @@ export default async function AdminPage() {
           })),
         }))}
       />
+
+      <div className="card" style={{ marginTop: 20 }}>
+        <h2>บันทึกการจัดการล่าสุด ({auditRes.rows.length})</h2>
+        {auditRes.rows.length === 0 ? (
+          <p className="muted small" style={{ margin: 0 }}>
+            ยังไม่มีบันทึกการจัดการ
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>เวลา</th>
+                  <th>ผู้จัดการ</th>
+                  <th>การกระทำ</th>
+                  <th>เป้าหมาย</th>
+                  <th>รายละเอียด</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditRes.rows.map((a) => (
+                  <tr key={a.id}>
+                    <td className="small">{formatDateTime(a.created_at)}</td>
+                    <td className="mono">{a.actor_username ?? "—"}</td>
+                    <td>{ACTION_LABELS[a.action] ?? a.action}</td>
+                    <td className="mono">
+                      {a.target_type}
+                      {a.target_id ? ` #${a.target_id}` : ""}
+                    </td>
+                    <td className="small muted mono">
+                      {Object.keys(a.details ?? {}).length > 0 ? JSON.stringify(a.details) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       <div className="card" style={{ marginTop: 20 }}>
         <h2>ลิงก์ที่เกี่ยวข้อง</h2>

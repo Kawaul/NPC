@@ -15,7 +15,10 @@ WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY=""
 ENV NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
+# npm workspaces can place non-hoisted packages (e.g. katex) in the
+# workspace's own node_modules, so copy both locations into the builder.
 COPY --from=deps /repo/node_modules ./node_modules
+COPY --from=deps /repo/apps/web/node_modules ./apps/web/node_modules
 COPY . .
 RUN npm run build -w @npc/web
 

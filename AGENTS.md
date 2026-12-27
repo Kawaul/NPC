@@ -23,6 +23,9 @@ npm run dev              # next dev ที่พอร์ต 3000 (อ่าน 
 npm run judge            # judge worker
 npm run db:migrate
 npm run db:seed          # demo data — ห้ามใช้บน production
+npm run smoke -- <url>   # ตรวจ deployment ผ่าน HTTP (ดู scripts/smoke-test.ts)
+npm run e2e              # ส่งคำตอบ/ทดสอบโค้ดกับ worker ที่รันอยู่ (ใช้ demo seed)
+npm run db:purge-source -- --days 30 [--apply]
 npm run import-problem -- problems/<slug>
 ```
 
@@ -42,7 +45,7 @@ npm run import-problem -- problems/<slug>
 | password/session crypto | `packages/shared/src/crypto.ts` |
 | schema `problem.yaml` | `packages/problem-format/src/schema.ts` |
 | loader โจทย์ | `packages/problem-format/src/loader.ts` |
-| SQL schema / migrations | `packages/db/sql/001_init.sql`, `002_code_runs.sql`, `003_languages_and_indexes.sql` |
+| SQL schema / migrations | `packages/db/sql/001_init.sql`, `002_code_runs.sql`, `003_languages_and_indexes.sql`, `004_user_disable_and_audit.sql` |
 | import โจทย์ (+ upsert subtask/test) | `scripts/_import.ts` |
 | judge config | `apps/judge/src/config.ts` |
 | sandbox (isolate / direct) | `apps/judge/src/sandbox/` |
@@ -57,6 +60,7 @@ npm run import-problem -- problems/<slug>
 | editor/ทดสอบโค้ด + console | `apps/web/src/components/SubmitForm.tsx` |
 | แสดงโจทย์ + ป้องกันคัดลอก | `apps/web/src/components/ProtectedStatement.tsx` |
 | auth/session ฝั่งเว็บ | `apps/web/src/lib/auth.ts` |
+| admin user actions + audit log | `apps/web/src/app/api/admin/users/**`, `apps/web/src/lib/audit.ts`, `apps/web/src/components/AdminPanel.tsx` |
 | security headers / CSP | `apps/web/next.config.ts` |
 | compose/systemd | `infra/` |
 
@@ -67,10 +71,12 @@ npm run import-problem -- problems/<slug>
 - การเปลี่ยนรูป request/response ของ `/api/judge/*` ต้องแก้ `packages/shared/src/protocol.ts` และทั้งฝั่งเว็บกับ judge พร้อมกัน
 - route ของ judge ต้องตรวจ `Authorization: Bearer <JUDGE_TOKEN>` ผ่าน `isJudgeAuthorized` ทุกครั้ง
 - route ที่แก้ข้อมูลของผู้ใช้ต้องตรวจ session และ role (`getSessionUser`, `requireAdmin`); cookie-authenticated mutations ต้องเรียก `isSameOriginRequest(req)` และตอบ 403 ถ้าไม่ผ่าน (ดูรายการใน docs/security.md)
+- บัญชีที่ถูกระงับ (`users.disabled_at IS NOT NULL`) ต้องถูกตัดสิทธิ์จาก `getSessionUser` และ login; การระงับ/รีเซ็ตรหัสผ่านต้องลบ `sessions` ของผู้ใช้นั้น; แอดมินระงับตัวเองไม่ได้
+- การกระทำของแอดมิน (สร้างผู้ใช้/รอบ/ผูกโจทย์, ระงับ/เปิด/รีเซ็ตรหัสผ่าน) ต้องบันทึกใน `admin_audit_log` ผ่าน `logAdminAction` (ใน transaction เดียวกับ action เมื่อทำได้) — ห้ามเก็บรหัสผ่านใน details
 - route/page ที่ให้ผู้ใช้เห็นโจทย์ต้องเช็ค active contest ผ่าน `findActiveContestForProblem` (ยกเว้น admin) — ทั้งหน้าโจทย์ หน้าประวัติ และ `/api/submissions`, `/api/runs`
 - ภาษาที่ส่งต้องอยู่ใน `problems.languages` ของข้อนั้นและใน `LANGUAGES`; `problem.yaml` schema ใช้ `z.enum(LANGUAGES)`
 - คิว/คะแนนต้องแยกตาม `contest_id`; การสร้าง contest ต้องปฏิเสธช่วงเวลาซ้อนทับ; การสร้าง submission/run/import ใช้ advisory locks ตาม `packages/shared/src/locks.ts` (user + problem slug)
-- `scripts/_import.ts` ต้องรักษา id ของ subtask/test เดิม (upsert by key) และปฏิเสธระหว่างมี submission `queued`/`judging`
+- `scripts/_import.ts` ต้องรักษา id ของ subtask/test เดิม (upsert by key), เขียนไฟล์ลง staging directory แล้วสลับกับ backup ก่อน COMMIT (rollback คืนโฟลเดอร์เดิมถ้า COMMIT ล้มเหลว) และปฏิเสธระหว่างมี submission `queued`/`judging`
 - SQL ใช้ parameterized queries (`$1`, `$2`, ...) เสมอ ห้ามต่อ string จากผู้ใช้
 - หน้าเว็บที่อ่าน cookie/DB ต้องมี `export const dynamic = "force-dynamic"` (Next 16: `params` และ `cookies()` เป็น async)
 - UI ภาษาไทย; ข้อความ error ที่ส่งถึงผู้ใช้ควรเป็นภาษาไทย (ยกเว้น log/internal)
@@ -80,8 +86,9 @@ npm run import-problem -- problems/<slug>
 ## การทดสอบ
 
 - `npm test` รัน Vitest: scoring, crypto, problem loader/schema, parse isolate meta, checkers, runner (fake sandbox), trial `runCode` (fake + DirectSandbox), protocol schemas, same-origin helper, Python highlighter
-- CI ใช้ GitHub-hosted runner (Ubuntu + Python 3) เท่านั้น — ห้ามผูก self-hosted runner กับ repo สาธารณะ
-- ส่วนที่ยังไม่มี automated test: API routes ของ Next และหน้าเว็บ (ต้องมี PostgreSQL) — ทดสอบมือ/สคริปต์ E2E กับ Postgres จริงก่อน release
+- GitHub Actions CI (`.github/workflows/ci.yml`) ใช้ GitHub-hosted Ubuntu + Python 3 เท่านั้น — ห้ามผูก self-hosted runner กับ repo สาธารณะ; รัน typecheck, unit tests, production build, PostgreSQL service + `db:migrate` + `db:seed`, `npm run smoke` (demo + admin), `npm run e2e` (worker `direct` + admin user actions/audit), และ `docker build` ของ `apps/web/Dockerfile` (job `docker`)
+- `npm run e2e` (`scripts/e2e-test.ts`) ต้องมี web + worker รันอยู่และ demo seed; ตรวจ trial run, submission AC 100/100 ครบ 6 เทสต์/2 subtasks, logout, ระงับ/เปิด/รีเซ็ตรหัสผ่าน + audit log
+- ส่วนที่ยังไม่มี automated test บนเครื่อง dev: `isolate` 2.x จริง (ต้องรันบน Ubuntu VM) และ Cloudflare Tunnel/Access/Turnstile จริง
 - `apps/web/AGENTS.md` ถูกสร้างโดย `next dev`/`next build` (คำแนะนำของ Next 16) — ไม่ต้องแก้เนื้อหา; commit ไว้เพื่อให้ working tree สะอาด
 
 ## การเพิ่มภาษาโปรแกรมใหม่

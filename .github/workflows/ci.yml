@@ -11,10 +11,37 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: npc
+          POSTGRES_PASSWORD: npc
+          POSTGRES_DB: npc
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U npc -d npc"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://npc:npc@127.0.0.1:5432/npc
+      JUDGE_TOKEN: ci-judge-token
+      NPC_JUDGE_TOKEN: ci-judge-token
+      NPC_SANDBOX: direct
+      NPC_JUDGE_CONCURRENCY: "2"
+      COOKIE_SECURE: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+      NPC_PROBLEMS_DIR: ${{ github.workspace }}/data/problems
+      NPC_SMOKE_USER: demo
+      NPC_SMOKE_PASSWORD: demo12345
+      NPC_E2E_USER: demo
+      NPC_E2E_PASSWORD: demo12345
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -22,5 +49,26 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build -w @npc/web
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
+      - run: npm run db:migrate && npm run db:seed
+      - name: Start web + judge and run smoke/E2E
+        run: |
+          npm run start > /tmp/npc-web.log 2>&1 &
+          npm run judge > /tmp/npc-judge.log 2>&1 &
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:3000/login > /dev/null; then break; fi
+            sleep 1
+          done
+          sleep 2
+          npm run smoke -- http://127.0.0.1:3000
+          NPC_SMOKE_USER=admin NPC_SMOKE_PASSWORD=admin12345 npm run smoke -- http://127.0.0.1:3000
+          npm run e2e
+      - name: Show logs on failure
+        if: failure()
+        run: tail -n 120 /tmp/npc-web.log /tmp/npc-judge.log || true
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f apps/web/Dockerfile -t npc-web:ci .

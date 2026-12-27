@@ -4,15 +4,19 @@ import { ROLES } from "@npc/shared";
 import { hashPassword } from "@npc/shared/crypto";
 import { getPool } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
+import { logAdminAction } from "@/lib/audit";
 import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const bodySchema = z.object({
-  username: z.string().trim().regex(/^[A-Za-z0-9_.-]{3,32}$/, "username must be 3-32 chars (letters, digits, _ . -)"),
-  displayName: z.string().trim().min(1).max(64),
-  password: z.string().min(8, "password must be at least 8 characters").max(200),
+  username: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_.-]{3,32}$/, "ชื่อผู้ใช้ต้องยาว 3-32 ตัวอักษร (a-z, 0-9, _ . -)"),
+  displayName: z.string().trim().min(1, "กรุณากรอกชื่อที่แสดง").max(64, "ชื่อที่แสดงยาวเกินไป"),
+  password: z.string().min(8, "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร").max(200, "รหัสผ่านยาวเกินไป"),
   role: z.enum(ROLES),
 });
 
@@ -29,18 +33,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: message }, { status: 400 });
   }
   const { username, displayName, password, role } = parsed.data;
+  const passwordHash = hashPassword(password);
 
+  const client = await getPool().connect();
   try {
-    const res = await getPool().query<{ id: string }>(
+    await client.query("BEGIN");
+    const res = await client.query<{ id: string }>(
       `INSERT INTO users (username, display_name, password_hash, role)
        VALUES ($1, $2, $3, $4) RETURNING id`,
-      [username, displayName, hashPassword(password), role],
+      [username, displayName, passwordHash, role],
     );
-    return NextResponse.json({ id: Number(res.rows[0]!.id) }, { status: 201 });
+    const id = Number(res.rows[0]!.id);
+    await logAdminAction(client, {
+      actorUserId: admin.id,
+      action: "user.create",
+      targetType: "user",
+      targetId: id,
+      details: { username, role },
+    });
+    await client.query("COMMIT");
+    return NextResponse.json({ id }, { status: 201 });
   } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
     if ((err as { code?: string }).code === "23505") {
       return NextResponse.json({ error: `มีชื่อผู้ใช้ "${username}" อยู่แล้ว` }, { status: 409 });
     }
     throw err;
+  } finally {
+    client.release();
   }
 }

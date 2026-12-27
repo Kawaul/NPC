@@ -41,7 +41,7 @@
 - รหัสผ่านเก็บเป็น hash ด้วย **scrypt** (`node:crypto`, salt สุ่มต่อคน, timing-safe compare) ใน `packages/shared/src/crypto.ts`
 - Session: token สุ่ม 32 bytes; เก็บเฉพาะ **SHA-256 hash** ในตาราง `sessions`; cookie `npc_session` เป็น `httpOnly`, `SameSite=Lax`, `Secure` (production ยกเว้นตั้ง `COOKIE_SECURE=false`), อายุ 12 ชั่วโมง
 - Login ใช้เวลาเท่ากันทั้งกรณีไม่มี user และรหัสผ่านผิด (verify กับ dummy hash)
-- Rate limit login: 10 ครั้ง / 5 นาที ต่อ IP (in-memory, รีเซ็ตเมื่อรีสตาร์ท; เหมาะกับ one process)
+- Rate limit login: 600 ครั้ง / 5 นาที ต่อ IP (รองรับผู้แข่งขันจำนวนมากที่ออกเน็ตผ่าน NAT เดียวกัน) และ 10 ครั้ง / 5 นาที ต่อ (IP, ชื่อผู้ใช้) (in-memory, รีเซ็ตเมื่อรีสตาร์ท; เหมาะกับ one process)
 - Cloudflare Turnstile: ถ้าตั้ง `TURNSTILE_SECRET_KEY` จะ verify token ทุกครั้งที่ login (server-side ไปที่ siteverify); ถ้าไม่ตั้งจะปิดการตรวจ (dev)
 - Logout ลบ session ใน DB และล้าง cookie
 
@@ -52,6 +52,9 @@
 - ผู้ใช้ทั่วไปเห็นเฉพาะโจทย์ที่ผูกกับรอบแข่งขันที่กำลังเปิดอยู่ (ทั้งหน้าโจทย์ หน้าประวัติ และ API ที่เกี่ยวข้อง); แอดมินดู/ทดสอบได้ทุกข้อแม้นอกเวลารอบ
 - `GET /api/submissions/[id]`: เจ้าของหรือแอดมินเท่านั้น (คนอื่นได้ 404); `GET /api/runs/[id]`: เจ้าของหรือแอดมินเท่านั้น (คนอื่นได้ 404)
 - API `/api/admin/*`: ต้องเป็น role `admin` (403)
+- บัญชีที่ถูกแอดมินระงับ (`users.disabled_at`) จะถูกตัดออกจากทุก session ทันที (ลบแถว `sessions` + `getSessionUser` กรอง `disabled_at IS NULL`) และเข้าสู่ระบบไม่ได้จนกว่าจะเปิดใช้งาน; แอดมินระงับบัญชีตัวเองไม่ได้
+- แอดมินรีเซ็ตรหัสผ่านผู้ใช้ได้ผ่าน `PATCH /api/admin/users/[id]` — ลบ session เดิมทั้งหมดและผู้ใช้ต้องเข้าสู่ระบบใหม่
+- การกระทำของแอดมิน (สร้างผู้ใช้/รอบ/ผูกโจทย์/ระงับ/เปิด/รีเซ็ตรหัสผ่าน) ถูกบันทึกใน `admin_audit_log` และแสดง 50 รายการล่าสุดในหน้า `/admin` (ไม่เก็บรหัสผ่านใน log)
 - การส่ง/ทดสอบโค้ด: ผู้ใช้ต้อง login; โจทย์ต้องอยู่ในรอบที่เปิดอยู่ (`now()` อยู่ระหว่าง `start_at` และ `end_at`) ยกเว้นแอดมิน;
   ภาษาต้องอยู่ใน `languages` ของข้อนั้นและมี adapter ใน worker
   หน้า `/problems/[slug]` แสดงฟอร์มเฉพาะเมื่อส่งได้และมีภาษาที่รองรับ
@@ -74,8 +77,9 @@
 - Postgres และเว็บ bind แค่ `127.0.0.1` ใน compose — ไม่ expose สู่อินเทอร์เน็ต; firewall เปิดเฉพาะ 22 (จำกัด IP) และ 80/443 ถ้าจำเป็น (หรือใช้ tunnel อย่างเดียว)
 - `data/problems` (เฉลย/เทสต์) อยู่บน host ไม่ได้อยู่ใน image และไม่ถูกเสิร์ฟผ่าน HTTP; ต้องระวังไม่ให้ test data หลุดในคำถาม/issue สาธารณะ
 - ข้อความ error ที่ส่งให้ผู้ใช้: `compileOutput` สำหรับ CE, ข้อความสรุปต่อเทสต์ (ตัดที่ 300 ตัวอักษร), ไม่มี path ภายในหรือ stack trace ของระบบ
-- Source code ของผู้ใช้ถูกเก็บใน DB (`submissions.source`, `code_runs.source`) — แอดมินและเจ้าของดูได้; ควรมีนโยบายลบข้อมูลหลังการแข่งขันหากจำเป็น
-  (`code_runs` ที่เสร็จแล้วถูกลบอัตโนมัติหลัง 7 วันเมื่อ worker เรียก claim; `submissions` ไม่ถูกลบอัตโนมัติ)
+- Source code ของผู้ใช้ถูกเก็บใน DB (`submissions.source`, `submissions.compile_output`, `code_runs.source`) — แอดมินและเจ้าของดูได้; `code_runs` ที่เสร็จแล้วถูกลบอัตโนมัติหลัง 7 วันเมื่อ worker เรียก claim
+  และ `npm run db:purge-source -- --days N --apply` จะล้าง source/compile output/อินพุต/เอาต์พุตของ submission และ trial run ที่เสร็จแล้วเก่ากว่า N วัน โดยยังคงคะแนน/verdict/ผลรายเทสต์ไว้ (ไม่ใส่ `--apply` เป็น dry-run)
+- การนำเข้าโจทย์เขียนไฟล์ลง staging directory ก่อน แล้วสลับโฟลเดอร์กับ backup (`rename` ภายใน filesystem เดียวกัน) ก่อน `COMMIT`; ถ้า `COMMIT` ล้มเหลวจะย้ายโฟลเดอร์เดิมกลับและลบ staging (งาน import ถูกปฏิเสธระหว่างมี submission `queued`/`judging` และล็อกกับตอนสร้าง submission/run)
 - ข้อความโจทย์ถูกป้องกันการคัดลอก/เลือก/คลิกขวาในคอมโพเนนต์ `ProtectedStatement` (เฉพาะบริเวณข้อความโจทย์) — เป็นมาตรการฝั่ง client เพื่อลดการคัดลอกไปเครื่องมือภายนอก ไม่สามารถซ่อนข้อความจาก view-source/devtools ได้จริง
 
 ## 4. เครือข่าย (อินเทอร์เน็ต-facing)
@@ -105,7 +109,7 @@
 - [x] Content-Security-Policy (เปิดใน production; ยังต้องมี `'unsafe-inline'` ให้ Next.js/KaTeX)
 - [ ] CSRF token ต่อ session (ปัจจุบันอาศัย SameSite=Lax + ตรวจ Origin/Sec-Fetch-Site)
 - [ ] จำกัดชนิดไฟล์/ขนาดเทสต์ตอน import และ disk quota ของ sandbox
-- [ ] ลบ/ปิดบัญชีและ session ทั้งหมดเมื่อจบการแข่งขัน
-- [ ] Audit log การกระทำของแอดมิน
-- [ ] ล้าง `code_runs`/source ที่ไม่ใช้แล้วตามนโยบายความเป็นส่วนตัว (มี retention 7 วันสำหรับ trial runs แล้ว)
+- [x] ระงับ/เปิดบัญชีและตัด session ทั้งหมด (`users.disabled_at`, `PATCH /api/admin/users/[id]`) — เก็บประวัติคะแนนไว้ ไม่ลบแถวผู้ใช้
+- [x] Audit log การกระทำของแอดมิน (`admin_audit_log` + แสดงในหน้า `/admin`)
+- [x] ล้าง `code_runs`/source ที่ไม่ใช้แล้วตามนโยบายความเป็นส่วนตัว (`code_runs` ลบอัตโนมัติหลัง 7 วัน; `npm run db:purge-source` สำหรับ source ของ submission/run)
 - [ ] ทดสอบเจาะจง (penetration test) ก่อนใช้งานจริงกับผู้เข้าแข่งขันภายนอก

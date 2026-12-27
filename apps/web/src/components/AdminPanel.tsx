@@ -9,6 +9,7 @@ interface UserItem {
   username: string;
   displayName: string;
   role: string;
+  disabled: boolean;
 }
 interface ProblemItem {
   id: number;
@@ -22,13 +23,14 @@ interface ContestItem {
   problems: Array<{ id: number; title: string; label: string }>;
 }
 
-async function postJson(
+async function sendJson(
   url: string,
+  method: "POST" | "PATCH",
   body: unknown,
 ): Promise<{ ok: boolean; error?: string; data?: Record<string, unknown> }> {
   try {
     const res = await fetch(url, {
-      method: "POST",
+      method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -48,10 +50,12 @@ function Notice({ value }: { value: { kind: "ok" | "error"; text: string } | nul
 }
 
 export function AdminPanel({
+  currentUserId,
   users,
   problems,
   contests,
 }: {
+  currentUserId: number;
   users: UserItem[];
   problems: ProblemItem[];
   contests: ContestItem[];
@@ -70,7 +74,7 @@ export function AdminPanel({
     e.preventDefault();
     setUBusy(true);
     setUNotice(null);
-    const r = await postJson("/api/admin/users", {
+    const r = await sendJson("/api/admin/users", "POST", {
       username: uUsername.trim(),
       displayName: uName.trim() || uUsername.trim(),
       password: uPassword,
@@ -111,7 +115,7 @@ export function AdminPanel({
     }
     setCBusy(true);
     setCNotice(null);
-    const r = await postJson("/api/admin/contests", {
+    const r = await sendJson("/api/admin/contests", "POST", {
       slug: cSlug.trim(),
       title: cTitle.trim(),
       startAt: start.toISOString(),
@@ -143,7 +147,7 @@ export function AdminPanel({
     }
     setABusy(true);
     setANotice(null);
-    const r = await postJson(`/api/admin/contests/${aContestId}/problems`, {
+    const r = await sendJson(`/api/admin/contests/${aContestId}/problems`, "POST", {
       problemId: Number(aProblemId),
       label: aLabel.trim(),
     });
@@ -153,6 +157,67 @@ export function AdminPanel({
       return;
     }
     setANotice({ kind: "ok", text: `ผูกโจทย์เป็นข้อ ${aLabel.trim().toUpperCase()} แล้ว` });
+    router.refresh();
+  }
+
+  // ---- manage existing users ----
+  const [uActionBusyId, setUActionBusyId] = useState<number | null>(null);
+  const [uActionNotice, setUActionNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(
+    null,
+  );
+  const [resetForId, setResetForId] = useState<number | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+
+  async function onToggleUser(u: UserItem) {
+    const action = u.disabled ? "enable" : "disable";
+    if (
+      action === "disable" &&
+      !window.confirm(`ระงับบัญชี "${u.username}"? ผู้ใช้จะถูกออกจากระบบทันทีและเข้าสู่ระบบไม่ได้จนกว่าจะเปิดใช้งาน`)
+    ) {
+      return;
+    }
+    setUActionBusyId(u.id);
+    setUActionNotice(null);
+    const r = await sendJson(`/api/admin/users/${u.id}`, "PATCH", { action });
+    setUActionBusyId(null);
+    if (!r.ok) {
+      setUActionNotice({ kind: "error", text: r.error ?? "จัดการผู้ใช้ไม่สำเร็จ" });
+      return;
+    }
+    setUActionNotice({
+      kind: "ok",
+      text: action === "disable" ? `ระงับบัญชี "${u.username}" แล้ว` : `เปิดใช้งาน "${u.username}" แล้ว`,
+    });
+    if (action === "disable" && resetForId === u.id) {
+      setResetForId(null);
+      setResetPassword("");
+    }
+    router.refresh();
+  }
+
+  async function onResetPassword(e: FormEvent<HTMLFormElement>, u: UserItem) {
+    e.preventDefault();
+    if (resetPassword.length < 8) {
+      setUActionNotice({ kind: "error", text: "รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร" });
+      return;
+    }
+    setUActionBusyId(u.id);
+    setUActionNotice(null);
+    const r = await sendJson(`/api/admin/users/${u.id}`, "PATCH", {
+      action: "reset-password",
+      password: resetPassword,
+    });
+    setUActionBusyId(null);
+    if (!r.ok) {
+      setUActionNotice({ kind: "error", text: r.error ?? "รีเซ็ตรหัสผ่านไม่สำเร็จ" });
+      return;
+    }
+    setUActionNotice({
+      kind: "ok",
+      text: `รีเซ็ตรหัสผ่านของ "${u.username}" แล้ว — ผู้ใช้เดิมถูกออกจากระบบและต้องเข้าสู่ระบบใหม่`,
+    });
+    setResetForId(null);
+    setResetPassword("");
     router.refresh();
   }
 
@@ -284,6 +349,7 @@ export function AdminPanel({
 
       <div className="card">
         <h2>ผู้ใช้ ({users.length})</h2>
+        <Notice value={uActionNotice} />
         <div className="table-wrap">
           <table>
             <thead>
@@ -292,6 +358,8 @@ export function AdminPanel({
                 <th>ชื่อผู้ใช้</th>
                 <th>ชื่อที่แสดง</th>
                 <th>บทบาท</th>
+                <th>สถานะ</th>
+                <th>จัดการ</th>
               </tr>
             </thead>
             <tbody>
@@ -302,6 +370,73 @@ export function AdminPanel({
                   <td>{u.displayName}</td>
                   <td>
                     <span className={`badge ${u.role === "admin" ? "badge-AC" : "badge-neutral"}`}>{u.role}</span>
+                  </td>
+                  <td>
+                    <span className={`badge ${u.disabled ? "badge-WA" : "badge-AC"}`}>
+                      {u.disabled ? "ถูกระงับ" : "ใช้งาน"}
+                    </span>
+                  </td>
+                  <td>
+                    {resetForId === u.id ? (
+                      <form className="row" onSubmit={(e) => onResetPassword(e, u)}>
+                        <input
+                          type="password"
+                          value={resetPassword}
+                          onChange={(e) => setResetPassword(e.target.value)}
+                          autoComplete="new-password"
+                          minLength={8}
+                          maxLength={200}
+                          placeholder="รหัสผ่านใหม่ (≥ 8 ตัวอักษร)"
+                          required
+                          aria-label={`รหัสผ่านใหม่สำหรับ ${u.username}`}
+                        />
+                        <button
+                          className="btn btn-sm"
+                          type="submit"
+                          disabled={uActionBusyId !== null}
+                        >
+                          บันทึก
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          type="button"
+                          disabled={uActionBusyId !== null}
+                          onClick={() => {
+                            setResetForId(null);
+                            setResetPassword("");
+                          }}
+                        >
+                          ยกเลิก
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="row">
+                        {u.id === currentUserId ? (
+                          <span className="muted small">บัญชีของคุณ</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={uActionBusyId !== null}
+                            onClick={() => onToggleUser(u)}
+                          >
+                            {u.disabled ? "เปิดใช้งาน" : "ระงับบัญชี"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={uActionBusyId !== null}
+                          onClick={() => {
+                            setResetForId(u.id);
+                            setResetPassword("");
+                            setUActionNotice(null);
+                          }}
+                        >
+                          รีเซ็ตรหัสผ่าน
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

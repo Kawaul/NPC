@@ -4,21 +4,22 @@
 ออกแบบสำหรับการแข่งขันขนาดเล็กถึงกลาง (ประเมินไว้ประมาณ 100–150 คนต่อรอบ) บนเครื่องเดียว
 รองรับการให้คะแนนแบบ IOI (แบ่ง subtask, ได้คะแนนต่อเมื่อผ่านทุกเทสต์ใน subtask)
 
-> สถานะ: **MVP ที่ใช้งานได้และทดสอบกับ PostgreSQL + Python (`DirectSandbox`) ในเครื่อง dev แล้ว**
-> แต่ยังต้องทดสอบ end-to-end บน Ubuntu 24.04 กับ `isolate` จริงก่อนใช้แข่งขันจริง
+> สถานะ: **MVP ที่ใช้งานได้ — unit tests, production build, Docker image build, และ E2E (PostgreSQL + worker + `DirectSandbox`) รันอัตโนมัติใน CI แล้ว**
+> แต่ยังต้องทดสอบ end-to-end กับ `isolate` จริงบน Ubuntu 24.04 และตั้ง Cloudflare/secrets บนเซิร์ฟเวอร์จริง
 > (ดูรายการที่ยังไม่ได้ทำใน [docs/deploy.md](docs/deploy.md#สิ่งที่ยังต้องทำก่อนใช้งานจริง))
 
 ## คุณสมบัติ
 
 - หน้าเว็บภาษาไทย: รายการโจทย์, หน้าโจทย์แบบ IDE (แก้โค้ด Python พร้อมไฮไลต์/เติมคำอัตโนมัติ/บันทึกร่างแยกตามผู้ใช้), ทดสอบโค้ดกับอินพุตเอง, ส่งคำตอบ, หน้าผลการตรวจ, สกอร์บอร์ด, หน้าจัดการสำหรับแอดมิน
+- หน้าจัดการ: สร้างผู้ใช้/รอบแข่งขัน/ผูกโจทย์, ระงับ-เปิดใช้งานบัญชี (ตัด session ทันที), รีเซ็ตรหัสผ่านผู้ใช้, ดูบันทึกการจัดการ (audit log) ล่าสุด
 - ตัวโจทย์แสดง Markdown + ตาราง + สูตรคณิตศาสตร์ (KaTeX) พร้อมการป้องกันการคัดลอก/เลือกข้อความ (เป็นมาตรการฝั่ง client)
 - ตรวจภาษา Python 3 ผ่าน sandbox [`isolate`](https://github.com/ioi/isolate) 2.x (cgroup v2); รองรับหลายภาษาผ่าน `LanguageAdapter`
 - คิวตรวจใน PostgreSQL (`FOR UPDATE SKIP LOCKED`) — ไม่ต้องใช้ Redis; คิวทดสอบโค้ด (`code_runs`) ใช้คิวเดียวกันและสลับคิวกับงานส่งเพื่อไม่ให้อีกคิวอด
 - ตรวจทีละเทสต์, หยุดเทสต์ที่เหลือใน subtask ที่พลาด, ตรวจต่อ subtask ถัดไป; กำหนดรายการภาษาที่ข้อนั้นรองรับได้ใน `problem.yaml`
 - Checker: `exact`, `token`, `float`
-- นำเข้า/อัปเดตโจทย์จากโฟลเดอร์ผ่าน `npm run import-problem` โดยรักษา id ของ subtask/test เดิม (ประวัติผลยังอ่านได้) และปฏิเสธการ import ระหว่างมีงานรอตรวจ/กำลังตรวจ
+- นำเข้า/อัปเดตโจทย์จากโฟลเดอร์ผ่าน `npm run import-problem` โดยรักษา id ของ subtask/test เดิม (ประวัติผลยังอ่านได้), สลับโฟลเดอร์เทสต์แบบ staging/backup พร้อม rollback และปฏิเสธการ import ระหว่างมีงานรอตรวจ/กำลังตรวจ
 - คะแนนและอันดับแยกตามรอบแข่งขัน (`contest_id`) — รองรับโจทย์ที่ใช้ซ้ำหลายรอบโดยไม่ปนคะแนน
-- ความปลอดภัยพื้นฐาน: สร้างบัญชีโดยแอดมินเท่านั้น, password hash แบบ scrypt, session cookie, rate limit, ตรวจ `Origin`/same-origin สำหรับ API ที่แก้ข้อมูล, CSP (production), Cloudflare Turnstile (ไม่บังคับ), Cloudflare Tunnel (ไม่บังคับ)
+- ความปลอดภัยพื้นฐาน: สร้างบัญชีโดยแอดมินเท่านั้น, password hash แบบ scrypt, session cookie, ระงับบัญชี/ตัด session, rate limit, ตรวจ `Origin`/same-origin สำหรับ API ที่แก้ข้อมูล, CSP (production), Cloudflare Turnstile (ไม่บังคับ), Cloudflare Tunnel (ไม่บังคับ)
 - Docker Compose สำหรับ `web` + `postgres` (+ `cloudflared`), judge worker รันบน host ผ่าน systemd
 
 ## โครงสร้างโปรเจกต์
@@ -33,7 +34,7 @@ packages/
   db/                   SQL migration + runner (pg)
 problems/
   sample-a-plus-b/      ตัวอย่างโจทย์ (statement, problem.yaml, tests)
-scripts/                migrate, create-user, import-problem, seed-demo
+scripts/                migrate, create-user, import-problem, seed-demo, smoke-test, e2e-test, purge-source
 infra/
   docker-compose.yml    postgres + web + cloudflared
   judge/                systemd unit + สคริปต์ติดตั้ง isolate/worker
@@ -57,7 +58,7 @@ npm install
 # 1) เปิด PostgreSQL (เฉพาะ service postgres)
 docker compose --env-file .env -f infra/docker-compose.yml up -d postgres
 
-# 2) รัน migration ทั้งหมด (001–003) + ข้อมูล demo
+# 2) รัน migration ทั้งหมด (001–004) + ข้อมูล demo
 #    (admin/admin12345, demo/demo12345, โจทย์ A + B, รอบ Demo Contest)
 npm run db:migrate
 npm run db:seed
@@ -84,6 +85,9 @@ npm run judge
 | `npm run build` / `npm start` | build / รันเว็บแบบ production บนเครื่อง |
 | `npm run judge` | รัน judge worker (อ่าน `.env`) |
 | `npm test` | รัน unit tests (Vitest) |
+| `npm run smoke -- <url>` | ตรวจ deployment เฉพาะ HTTP (หน้าเว็บ, CSP, auth, same-origin; ใส่ `NPC_SMOKE_USER`/`NPC_SMOKE_PASSWORD` เพื่อทดสอบ login) |
+| `npm run e2e` | ทดสอบส่งคำตอบ + ทดสอบโค้ดกับ worker ที่รันอยู่ (ต้องมี demo seed) |
+| `npm run db:purge-source -- --days 30 [--apply]` | ล้าง source code/ผล trial run เก่าเพื่อความเป็นส่วนตัว (dry-run โดยไม่ใส่ `--apply`) |
 | `npm run typecheck` | ตรวจ TypeScript ทั้ง workspaces |
 | `npm run check` | typecheck + test |
 | `npm run db:migrate` | รัน migration |

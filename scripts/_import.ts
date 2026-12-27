@@ -1,4 +1,5 @@
-import { cp, mkdir, readdir, unlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { cp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
 import { PROBLEM_IMPORT_LOCK_SEED } from "@npc/shared";
@@ -63,11 +64,16 @@ export async function importProblem(
 ): Promise<ImportResult> {
   const loaded = await loadProblemPackage(packageDir);
   const { meta, statement, tests } = loaded;
-  const testKeys = Object.keys(tests);
-  const testKeySet = new Set(testKeys);
 
   const destDir = path.join(problemsDir, meta.slug);
-  const testsDir = path.join(destDir, "tests");
+  const suffix = `${process.pid}-${randomBytes(6).toString("hex")}`;
+  // Same filesystem as destDir so the directory renames below are atomic.
+  const stagingDir = path.join(problemsDir, `.import-${meta.slug}-${suffix}`);
+  const backupDir = path.join(problemsDir, `.backup-${meta.slug}-${suffix}`);
+
+  let movedOld = false;
+  let movedNew = false;
+  let committed = false;
 
   const client = await pool.connect();
   try {
@@ -81,13 +87,16 @@ export async function importProblem(
       throw new Error(`problem "${meta.slug}" ${ACTIVE_SUBMISSIONS_MSG}`);
     }
 
-    await mkdir(testsDir, { recursive: true });
+    // Build the complete replacement directory and only then swap it into
+    // place. A failed DB transaction leaves the previous test files intact.
+    const stagedTestsDir = path.join(stagingDir, "tests");
+    await mkdir(stagedTestsDir, { recursive: true });
     for (const [key, { input, expected }] of Object.entries(tests)) {
-      await writeFile(path.join(testsDir, `${key}.in`), input);
-      await writeFile(path.join(testsDir, `${key}.out`), expected);
+      await writeFile(path.join(stagedTestsDir, `${key}.in`), input);
+      await writeFile(path.join(stagedTestsDir, `${key}.out`), expected);
     }
-    await writeFile(path.join(destDir, "statement.md"), statement);
-    await cp(path.join(packageDir, "problem.yaml"), path.join(destDir, "problem.yaml"));
+    await writeFile(path.join(stagingDir, "statement.md"), statement);
+    await cp(path.join(packageDir, "problem.yaml"), path.join(stagingDir, "problem.yaml"));
 
     const problemRes = await client.query<{ id: string }>(
       `INSERT INTO problems
@@ -183,16 +192,21 @@ export async function importProblem(
       await client.query("DELETE FROM subtasks WHERE id = ANY($1::bigint[])", [obsoleteSubtaskIds]);
     }
 
-    await client.query("COMMIT");
-
-    // Remove test files that are no longer part of the package (after commit
-    // so a failed import never leaves the DB pointing at missing files).
-    for (const entry of await readdir(testsDir)) {
-      const match = /^(.+)\.(in|out)$/.exec(entry);
-      if (match && !testKeySet.has(match[1]!)) {
-        await unlink(path.join(testsDir, entry)).catch(() => undefined);
-      }
+    // All DB rows are valid at this point. Swap the staged directory into
+    // place just before COMMIT (no submissions may be active for this
+    // problem under the advisory lock), and roll the files back if COMMIT
+    // fails. This keeps test files and metadata in sync much more tightly
+    // than overwriting files before the transaction commits.
+    try {
+      await rename(destDir, backupDir);
+      movedOld = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
+    await rename(stagingDir, destDir);
+    movedNew = true;
+    await client.query("COMMIT");
+    committed = true;
 
     return {
       problemId,
@@ -202,9 +216,27 @@ export async function importProblem(
       destDir,
     };
   } catch (err) {
+    if (!committed) {
+      if (movedNew) {
+        await rename(destDir, stagingDir).catch((restoreErr) => {
+          console.error("[import] failed to move new directory back to staging:", restoreErr);
+        });
+      }
+      if (movedOld) {
+        await rename(backupDir, destDir).catch((restoreErr) => {
+          console.error("[import] failed to restore previous problem directory:", restoreErr);
+        });
+      }
+    }
     await client.query("ROLLBACK").catch(() => undefined);
     throw err;
   } finally {
+    if (committed && movedOld) {
+      await rm(backupDir, { recursive: true, force: true }).catch((rmErr) => {
+        console.error("[import] failed to remove old problem directory backup:", rmErr);
+      });
+    }
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     client.release();
   }
 }

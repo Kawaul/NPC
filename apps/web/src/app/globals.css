@@ -676,6 +676,14 @@ textarea:focus {
   transform: none;
   box-shadow: 4px 4px 0 var(--blue);
 }
+.btn.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  box-shadow: 2px 2px 0 var(--blue);
+}
+.btn.btn-sm:hover {
+  box-shadow: 1px 1px 0 var(--blue);
+}
 .btn-secondary,
 .btn-ghost {
   padding: 8px 14px;

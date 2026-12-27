@@ -3,6 +3,7 @@ import { z } from "zod";
 import { CONTEST_CREATE_LOCK_ID } from "@npc/shared";
 import { getPool } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
+import { logAdminAction } from "@/lib/audit";
 import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
@@ -70,8 +71,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
          VALUES ($1, $2, $3, $4) RETURNING id`,
         [slug, title, start, end],
       );
+      const id = Number(res.rows[0]!.id);
+      await logAdminAction(client, {
+        actorUserId: admin.id,
+        action: "contest.create",
+        targetType: "contest",
+        targetId: id,
+        details: { slug, title, startAt: start.toISOString(), endAt: end.toISOString() },
+      });
       await client.query("COMMIT");
-      return NextResponse.json({ id: Number(res.rows[0]!.id) }, { status: 201 });
+      return NextResponse.json({ id }, { status: 201 });
     } catch (err) {
       await client.query("ROLLBACK").catch(() => undefined);
       if ((err as { code?: string }).code === "23505") {

@@ -24,7 +24,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "คำขอต้องมาจากหน้าเว็บนี้เท่านั้น" }, { status: 403 });
   }
   const ip = clientIp(req);
-  if (!allow(`login:${ip}`, 10, 5 * 60_000)) {
+  // Generous per-IP cap (shared NAT/computer-lab venue) + strict per-username
+  // cap so one account cannot be brute-forced while many contestants log in.
+  if (!allow(`login:ip:${ip}`, 600, 5 * 60_000)) {
     return NextResponse.json(
       { error: "ลองเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่" },
       { status: 429 },
@@ -34,6 +36,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json({ error: "กรุณากรอกชื่อผู้ใช้และรหัสผ่าน" }, { status: 400 });
+  }
+  if (!allow(`login:user:${ip}:${parsed.data.username.toLowerCase()}`, 10, 5 * 60_000)) {
+    return NextResponse.json(
+      { error: "ลองเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่" },
+      { status: 429 },
+    );
   }
 
   if (!(await verifyTurnstile(parsed.data.turnstileToken, ip))) {
@@ -45,16 +53,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const pool = getPool();
   const { rows } = await pool.query(
-    "SELECT id, username, role, password_hash FROM users WHERE username = $1",
+    "SELECT id, username, role, password_hash, disabled_at FROM users WHERE username = $1",
     [parsed.data.username],
   );
   const user = rows[0] as
-    | { id: string; username: string; role: string; password_hash: string }
+    | { id: string; username: string; role: string; password_hash: string; disabled_at: Date | null }
     | undefined;
 
   const passwordOk = verifyPassword(parsed.data.password, user?.password_hash ?? DUMMY_HASH);
   if (!user || !passwordOk) {
     return NextResponse.json({ error: "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง" }, { status: 401 });
+  }
+  if (user.disabled_at) {
+    return NextResponse.json(
+      { error: "บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ" },
+      { status: 403 },
+    );
   }
 
   // Opportunistic cleanup of expired sessions.

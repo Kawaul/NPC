@@ -203,7 +203,14 @@ sudo ufw enable
 - Backup DB: `docker compose --env-file .env -f infra/docker-compose.yml exec -T postgres pg_dump -U npc npc | gzip > backup-$(date +%F).sql.gz` (ตั้ง cron และเก็บนอกเครื่อง)
 - Backup `data/problems` และ `.env` แยก (เข้ารหัส) — ข้อมูลเทสต์อาจกู้จาก problem package ต้นทางได้
 - อัปเดตโค้ด: `git pull && npm ci && docker compose ... up -d --build web` และ `sudo systemctl restart npc-judge`
+- หลังอัปเดตให้รัน `npm run db:migrate` เสมอ (migration ใหม่จะถูก track ใน `schema_migrations`) แล้ว `sudo systemctl restart npc-judge`
 - อัปเดต OS/isolate สม่ำเสมอ (`git -C /opt/isolate-src pull && make && make install` หรือรัน install-isolate ซ้ำ) แล้ว `systemctl restart isolate.service npc-judge`
+- ตรวจระบบหลัง deploy/อัปเดต:
+  - `npm run smoke -- https://<โดเมน>` — ตรวจหน้าเว็บ/CSP/auth/same-origin (ถ้าเปิด Turnstile ให้ข้ามการทดสอบ login หรือรันกับ `http://127.0.0.1:3000` บน host)
+  - `NPC_SMOKE_USER=admin NPC_SMOKE_PASSWORD='<รหัส>' npm run smoke -- http://127.0.0.1:3000` — ตรวจหน้า `/admin` และว่าผู้ใช้ทั่วไปเข้าไม่ได้
+  - `COOKIE_SECURE=false NPC_SANDBOX=direct npm run e2e` — เฉพาะ dev/staging ที่มี worker โหมด direct (ห้ามใช้บน production)
+- จัดการบัญชีผู้ใช้: ระงับ/เปิดใช้งาน/รีเซ็ตรหัสผ่านได้จากหน้า `/admin` (การระงับจะตัด session เดิมทันทีและเก็บประวัติการส่งไว้) — ตรวจสอบการกระทำย้อนหลังได้ในตาราง "บันทึกการจัดการล่าสุด"
+- ล้าง source โค้ดเก่าตามนโยบายความเป็นส่วนตัว: `npm run db:purge-source -- --days 30` (dry-run) แล้วค่อยเพิ่ม `--apply`; `code_runs` ที่เสร็จแล้วถูกลบอัตโนมัติหลัง 7 วันโดย worker
 
 ## 10. Troubleshooting
 
@@ -223,7 +230,7 @@ sudo ufw enable
 ## สิ่งที่ยังต้องทำก่อนใช้งานจริง
 
 - [ ] ทดสอบ end-to-end กับ PostgreSQL + `isolate` จริงบน VM (repo นี้ทดสอบ unit + integration ผ่าน `DirectSandbox` และทดสอบมือกับ PostgreSQL/เว็บ/worker บนเครื่อง dev แล้ว แต่ยังไม่ได้รัน compose/isolate เต็มรูปแบบ)
-- [x] ตรวจ `Origin`/same-origin, เพิ่ม CSP (production), ตรวจภาษา/รอบใน API และแยกคะแนนตาม `contest_id` (ดู `docs/security.md`)
+- [x] ตรวจ `Origin`/same-origin, เพิ่ม CSP (production), ตรวจภาษา/รอบใน API และแยกคะแนนตาม `contest_id` (ดู `docs/security.md`); ระงับ/เปิด/รีเซ็ตรหัสผ่านผู้ใช้ + audit log; สคริปต์ smoke/E2E รันใน CI พร้อม production build และ Docker build
 - [ ] ตรวจสอบว่า CSP ไม่ขัดกับ Cloudflare Turnstile/Cloudflare Access บนโดเมนจริง
 - [ ] ตั้ง Cloudflare Access หน้าคุม `/admin` และ API หลังบ้าน
 - [ ] เปลี่ยน/ลบรหัสผ่าน demo, ไม่รัน `db:seed` บน production

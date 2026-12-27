@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getPool } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
+import { logAdminAction } from "@/lib/audit";
 import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
@@ -33,18 +34,31 @@ export async function POST(
   }
   const { problemId, label } = parsed.data;
 
+  const client = await getPool().connect();
   try {
-    await getPool().query(
+    await client.query("BEGIN");
+    await client.query(
       `INSERT INTO contest_problems (contest_id, problem_id, label)
        VALUES ($1, $2, $3)
        ON CONFLICT (contest_id, problem_id) DO UPDATE SET label = EXCLUDED.label`,
       [contestId, problemId, label],
     );
+    await logAdminAction(client, {
+      actorUserId: admin.id,
+      action: "contest_problem.attach",
+      targetType: "contest",
+      targetId: contestId,
+      details: { problemId, label },
+    });
+    await client.query("COMMIT");
     return NextResponse.json({ ok: true }, { status: 201 });
   } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
     if ((err as { code?: string }).code === "23503") {
       return NextResponse.json({ error: "ไม่พบรอบแข่งขันหรือข้อนี้" }, { status: 404 });
     }
     throw err;
+  } finally {
+    client.release();
   }
 }
