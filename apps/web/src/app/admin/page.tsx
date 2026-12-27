@@ -55,11 +55,15 @@ export default async function AdminPage() {
 
   return (
     <>
-      <h1 className="page-title">จัดการระบบ</h1>
-      <p className="page-sub">
-        สร้างบัญชีผู้เข้าแข่งขัน สร้างรอบแข่งขัน และผูกโจทย์เข้ากับรอบ — การนำเข้าโจทย์ใช้สคริปต์{" "}
-        <code>npm run import-problem</code>
-      </p>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">จัดการระบบ</h1>
+          <p className="page-sub">
+            สร้างบัญชีผู้เข้าแข่งขัน สร้างรอบแข่งขัน และผูกโจทย์เข้ากับรอบ — การนำเข้าโจทย์ใช้สคริปต์{" "}
+            <code>npm run import-problem</code>
+          </p>
+        </div>
+      </div>
 
       <AdminPanel
         users={usersRes.rows.map((u) => ({

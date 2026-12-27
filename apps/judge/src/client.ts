@@ -2,7 +2,14 @@ import {
   judgeClaimResponseSchema,
   type JudgeJob,
   type JudgeResult,
+  type JudgeRunJob,
+  type JudgeRunResult,
 } from "@npc/shared";
+
+export interface ClaimedWork {
+  job: JudgeJob | null;
+  run: JudgeRunJob | null;
+}
 
 export class JudgeClient {
   constructor(
@@ -32,13 +39,13 @@ export class JudgeClient {
     return opts.parse ? opts.parse(data) : (data as T);
   }
 
-  async claim(workerId: string, leaseSeconds: number): Promise<JudgeJob | null> {
+  async claim(workerId: string, leaseSeconds: number): Promise<ClaimedWork> {
     const data = await this.post("/api/judge/claim", { workerId, leaseSeconds }, {
       parse: (v) => judgeClaimResponseSchema.parse(v),
       // The server long-polls for up to 10s before answering "no job".
       timeoutMs: 40_000,
     });
-    return data.job;
+    return { job: data.job, run: data.run };
   }
 
   async heartbeat(workerId: string, submissionId: number, leaseSeconds: number): Promise<void> {
@@ -49,10 +56,26 @@ export class JudgeClient {
     );
   }
 
+  async heartbeatRun(workerId: string, runId: number, leaseSeconds: number): Promise<void> {
+    await this.post(
+      "/api/judge/heartbeat",
+      { workerId, runId, leaseSeconds },
+      { timeoutMs: 10_000 },
+    );
+  }
+
   async report(workerId: string, submissionId: number, result: JudgeResult): Promise<void> {
     await this.post(
       "/api/judge/report",
       { workerId, submissionId, result },
+      { timeoutMs: 15_000 },
+    );
+  }
+
+  async reportRun(workerId: string, runId: number, result: JudgeRunResult): Promise<void> {
+    await this.post(
+      "/api/judge/run/report",
+      { workerId, runId, result },
       { timeoutMs: 15_000 },
     );
   }

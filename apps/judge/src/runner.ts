@@ -3,11 +3,15 @@ import path from "node:path";
 import {
   overallVerdict,
   scoreSubtasks,
+  RUN_OUTPUT_LIMIT_KB,
   type CheckerKind,
   type JudgeJob,
   type JudgeResult,
+  type JudgeRunJob,
+  type JudgeRunResult,
   type JudgeSubtaskResult,
   type JudgeTestResult,
+  type RunVerdict,
   type Verdict,
 } from "@npc/shared";
 import { checkOutput } from "./checkers/compare";
@@ -240,4 +244,122 @@ export async function judgeSubmission(job: JudgeJob, opts: RunnerOptions): Promi
     testResults,
     subtaskResults,
   };
+}
+
+export interface RunRunnerOptions {
+  sandbox: Sandbox;
+  /** isolate box id; must be unique among concurrently running judge calls. */
+  boxId?: number;
+  /** Max captured stdout per trial run (KB). */
+  outputLimitKb?: number;
+  /** Syntax-check time limit (ms). */
+  compileTimeMs?: number;
+  /** Added to the CPU time limit to get the wall-clock hard limit (ms). */
+  wallSlackMs?: number;
+  /** Max processes/threads inside the sandbox. */
+  processLimit?: number;
+}
+
+function runFailure(verdict: RunVerdict, compileOutput: string | null = null): JudgeRunResult {
+  return {
+    verdict,
+    stdout: "",
+    stderr: "",
+    timeMs: 0,
+    memoryKb: 0,
+    compileOutput,
+  };
+}
+
+function runVerdictForOutcome(outcome: ExecuteResult["outcome"]): RunVerdict {
+  switch (outcome) {
+    case "ok":
+      return "OK";
+    case "time_limit":
+      return "TLE";
+    case "memory_limit":
+      return "MLE";
+    case "output_limit":
+      return "OLE";
+    case "runtime_error":
+    case "signal":
+      return "RE";
+    case "internal_error":
+      return "IE";
+  }
+}
+
+/**
+ * Execute one trial code run ("ทดสอบโค้ด") with custom stdin.
+ * Same sandbox and syntax check as judging, but no expected output and no score.
+ */
+export async function runCode(run: JudgeRunJob, opts: RunRunnerOptions): Promise<JudgeRunResult> {
+  const boxId = opts.boxId ?? DEFAULTS.boxId;
+  const outputLimitKb = opts.outputLimitKb ?? RUN_OUTPUT_LIMIT_KB;
+  const compileTimeMs = opts.compileTimeMs ?? DEFAULTS.compileTimeMs;
+  const wallSlackMs = opts.wallSlackMs ?? DEFAULTS.wallSlackMs;
+  const processLimit = opts.processLimit ?? DEFAULTS.processLimit;
+
+  const adapter = getLanguage(run.language);
+  if (!adapter) {
+    return runFailure("IE", `unsupported language: ${run.language}`);
+  }
+
+  const sourcePath = `/box/${adapter.sourceFilename}`;
+
+  try {
+    const check = await opts.sandbox.execute({
+      boxId,
+      sourceFilename: adapter.sourceFilename,
+      source: run.source,
+      argv: adapter.syntaxCheck(sourcePath),
+      stdin: "",
+      limits: {
+        timeLimitMs: compileTimeMs,
+        wallTimeMs: compileTimeMs + wallSlackMs,
+        memoryKb: 512 * 1024,
+        outputLimitKb: 64,
+        processLimit: 8,
+      },
+      env: adapter.env,
+    });
+    if (check.outcome !== "ok") {
+      const detail = (check.stderr || check.message || `syntax check failed (${check.outcome})`).trim();
+      return runFailure("CE", (detail || "syntax error").slice(0, 4000));
+    }
+  } catch (err) {
+    return runFailure("IE", `syntax check failed: ${(err as Error).message}`.slice(0, 4000));
+  }
+
+  try {
+    const executed = await opts.sandbox.execute({
+      boxId,
+      sourceFilename: adapter.sourceFilename,
+      source: run.source,
+      argv: adapter.run(sourcePath),
+      stdin: run.input,
+      limits: {
+        timeLimitMs: run.timeLimitMs,
+        wallTimeMs: run.timeLimitMs + wallSlackMs,
+        memoryKb: run.memoryLimitMb * 1024,
+        outputLimitKb,
+        processLimit,
+      },
+      env: adapter.env,
+    });
+    const verdict = runVerdictForOutcome(executed.outcome);
+    const fallbackMessage =
+      verdict === "OK" ? "" : (executed.message ?? (verdict === "RE" ? "runtime error" : ""));
+    const stderr = (executed.stderr || fallbackMessage).slice(0, 8000);
+    return {
+      verdict,
+      stdout: executed.stdout.slice(0, 100_000),
+      stderr,
+      timeMs: executed.timeMs,
+      memoryKb: executed.memoryKb,
+      compileOutput: null,
+    };
+  } catch (err) {
+    return runFailure("IE", `run failed: ${(err as Error).message}`.slice(0, 4000));
+  }
 }

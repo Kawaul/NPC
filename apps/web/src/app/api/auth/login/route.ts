@@ -5,6 +5,7 @@ import { getPool } from "@/lib/db";
 import { createSession, setSessionCookie } from "@/lib/auth";
 import { allow, clientIp } from "@/lib/rate-limit";
 import { verifyTurnstile } from "@/lib/turnstile";
+import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +20,9 @@ const bodySchema = z.object({
 const DUMMY_HASH = hashPassword("npc-timing-equalizer");
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "คำขอต้องมาจากหน้าเว็บนี้เท่านั้น" }, { status: 403 });
+  }
   const ip = clientIp(req);
   if (!allow(`login:${ip}`, 10, 5 * 60_000)) {
     return NextResponse.json(

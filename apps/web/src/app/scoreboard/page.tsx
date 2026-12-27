@@ -38,14 +38,22 @@ export default async function ScoreboardPage() {
   const contestRes = await pool.query<ContestRow>(
     `SELECT id, title, start_at, end_at FROM contests
      WHERE now() >= start_at AND now() < end_at
-     ORDER BY start_at DESC LIMIT 1`,
+     ORDER BY start_at DESC, id DESC LIMIT 1`,
   );
   const contest = contestRes.rows[0];
   if (!contest) {
     return (
       <>
-        <h1 className="page-title">สกอร์บอร์ด</h1>
-        <div className="alert alert-info">ขณะนี้ไม่มีรอบแข่งขันที่เปิดอยู่</div>
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">สกอร์บอร์ด</h1>
+            <p className="page-sub">อันดับและคะแนนของผู้เข้าแข่งขันในรอบที่กำลังเปิดอยู่</p>
+          </div>
+        </div>
+        <div className="empty-state">
+          <strong>ขณะนี้ไม่มีรอบแข่งขันที่เปิดอยู่</strong>
+          <p style={{ margin: "6px 0 0" }}>สกอร์บอร์ดจะแสดงเมื่อรอบแข่งขันเริ่มต้น</p>
+        </div>
       </>
     );
   }
@@ -71,9 +79,10 @@ export default async function ScoreboardPage() {
           `SELECT id, user_id, problem_id, score, finished_at
            FROM submissions
            WHERE status = 'done'
-             AND finished_at >= $1 AND finished_at <= $2
-             AND problem_id = ANY($3::bigint[])`,
-          [contest.start_at, contest.end_at, problemIds],
+             AND contest_id = $1
+             AND created_at >= $2 AND created_at < $3
+             AND problem_id = ANY($4::bigint[])`,
+          [contest.id, contest.start_at, contest.end_at, problemIds],
         );
 
   const rows = buildScoreboard(
@@ -91,61 +100,84 @@ export default async function ScoreboardPage() {
   return (
     <>
       <AutoRefresh intervalMs={10000} />
-      <h1 className="page-title">สกอร์บอร์ด</h1>
-      <p className="page-sub">
-        {contest.title} · {formatDateTime(contest.start_at)} – {formatDateTime(contest.end_at)} · อัปเดตอัตโนมัติทุก 10
-        วินาที
-      </p>
 
-      <div className="card table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th className="num">#</th>
-              <th>ผู้เข้าแข่งขัน</th>
-              {problems.map((p) => (
-                <th key={p.id} className="num">
-                  {p.label}
-                </th>
-              ))}
-              <th className="num">รวม</th>
-              <th className="num">ปรับคะแนนล่าสุด</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.userId}>
-                <td className="num">
-                  {r.rank <= 3 && r.total > 0 ? <strong>{r.rank}</strong> : r.rank}
-                </td>
-                <td>
-                  <strong>{r.displayName}</strong> <span className="muted small">@{r.username}</span>
-                </td>
-                {problemIds.map((pid) => (
-                  <td key={pid} className="num" style={{ opacity: r.problemScores[pid] ? 1 : 0.4 }}>
-                    {r.problemScores[pid] ?? 0}
-                  </td>
-                ))}
-                <td className="num">
-                  <strong>{r.total}</strong>
-                </td>
-                <td className="num small muted">{formatDateTime(r.lastImprovementAt)}</td>
-              </tr>
-            ))}
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={problems.length + 4} className="muted">
-                  ยังไม่มีผู้เข้าแข่งขันในระบบ
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">สกอร์บอร์ด</h1>
+          <p className="page-sub">
+            <span className="contest-name">{contest.title}</span> · {formatDateTime(contest.start_at)} –{" "}
+            {formatDateTime(contest.end_at)}
+          </p>
+        </div>
+        <span className="status-tag status-tag-live">
+          <span className="status-dot status-dot-live" aria-hidden="true" />
+          อัปเดตอัตโนมัติทุก 10 วินาที
+        </span>
       </div>
 
-      <p className="muted small" style={{ marginTop: 14 }}>
-        กติกา: คิดคะแนนดีที่สุดต่อข้อ รวมทุกข้อ ผู้ที่มีคะแนนรวมเท่ากันจะเรียงตามเวลาที่ทำคะแนนรวมเพิ่มขึ้นครั้งล่าสุด (เร็ว
-        กว่าได้อันดับดีกว่า) หากเท่ากันทุกประการจะได้อันดับร่วมกัน
+      <div className="panel leaderboard-panel">
+        <div className="table-wrap">
+          <table className="leaderboard">
+            <thead>
+              <tr>
+                <th className="num rank-col">#</th>
+                <th>ผู้เข้าแข่งขัน</th>
+                {problems.map((p) => (
+                  <th key={p.id} className="num">
+                    {p.label}
+                  </th>
+                ))}
+                <th className="num">รวม</th>
+                <th className="num">ปรับคะแนนล่าสุด</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const top = r.rank <= 3 && r.total > 0;
+                return (
+                  <tr key={r.userId} className={top ? "top-rank" : undefined}>
+                    <td className="num rank-cell">
+                      {top ? (
+                        <span className="rank-medal">{r.rank}</span>
+                      ) : (
+                        <span className="rank-num">{r.rank}</span>
+                      )}
+                    </td>
+                    <td className="user-cell">
+                      <span className="user-display">{r.displayName}</span>
+                      <span className="user-handle">@{r.username}</span>
+                    </td>
+                    {problemIds.map((pid) => {
+                      const score = r.problemScores[pid] ?? 0;
+                      return (
+                        <td
+                          key={pid}
+                          className={`num score-cell ${score > 0 ? "has-score" : "is-zero"}`}
+                        >
+                          {score}
+                        </td>
+                      );
+                    })}
+                    <td className="num score-total">{r.total}</td>
+                    <td className="num small muted">{formatDateTime(r.lastImprovementAt)}</td>
+                  </tr>
+                );
+              })}
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={problems.length + 4} className="muted table-empty">
+                    ยังไม่มีผู้เข้าแข่งขันในระบบ
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <p className="note">
+        กติกา: คิดคะแนนดีที่สุดต่อข้อ รวมทุกข้อ ผู้ที่มีคะแนนรวมเท่ากันจะเรียงตามเวลาที่ทำคะแนนรวมเพิ่มขึ้นครั้งล่าสุด
+        (เร็วกว่าได้อันดับดีกว่า) หากเท่ากันทุกประการจะได้อันดับร่วมกัน
       </p>
     </>
   );

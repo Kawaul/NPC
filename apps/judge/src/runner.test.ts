@@ -1,8 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { JudgeJob } from "@npc/shared";
+import type { JudgeJob, JudgeRunJob } from "@npc/shared";
 import { describe, expect, it } from "vitest";
-import { judgeSubmission } from "./runner";
+import { judgeSubmission, runCode } from "./runner";
 import type { ExecuteResult, ExecuteSpec, Sandbox } from "./sandbox/types";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -167,6 +167,65 @@ describe("judgeSubmission", () => {
   it("returns IE for unsupported languages", async () => {
     const sandbox = new FakeSandbox();
     const result = await judgeSubmission({ ...job, language: "cobol" }, { sandbox, problemsDir });
+    expect(result.verdict).toBe("IE");
+    expect(result.compileOutput).toContain("unsupported language");
+    expect(sandbox.calls).toHaveLength(0);
+  });
+});
+
+const runJob: JudgeRunJob = {
+  runId: 5,
+  language: "python3",
+  source: "add",
+  input: "2 5\n",
+  timeLimitMs: 2000,
+  memoryLimitMb: 256,
+};
+
+describe("runCode", () => {
+  it("executes with custom stdin and returns stdout as OK", async () => {
+    const sandbox = new FakeSandbox();
+    const result = await runCode(runJob, { sandbox, boxId: 3 });
+    expect(result.verdict).toBe("OK");
+    expect(result.stdout).toBe("7\n");
+    expect(result.compileOutput).toBeNull();
+    expect(sandbox.calls).toHaveLength(2);
+    expect(sandbox.calls[1]!.stdin).toBe("2 5\n");
+    expect(sandbox.calls[1]!.boxId).toBe(3);
+    expect(sandbox.calls[1]!.limits.timeLimitMs).toBe(2000);
+    expect(sandbox.calls[1]!.limits.memoryKb).toBe(256 * 1024);
+  });
+
+  it("returns CE without running code when syntax check fails", async () => {
+    const sandbox = new FakeSandbox();
+    const result = await runCode({ ...runJob, source: "SYNTAX_ERROR" }, { sandbox });
+    expect(result.verdict).toBe("CE");
+    expect(result.stdout).toBe("");
+    expect(result.compileOutput).toContain("SyntaxError");
+    expect(sandbox.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["tle-on-1-2", "1 2", "TLE"],
+    ["mle", "", "MLE"],
+    ["ole", "", "OLE"],
+    ["re", "", "RE"],
+  ] as const)("maps %s to %s", async (source, input, verdict) => {
+    const sandbox = new FakeSandbox();
+    const result = await runCode({ ...runJob, source, input }, { sandbox });
+    expect(result.verdict).toBe(verdict);
+  });
+
+  it("keeps stderr for runtime errors", async () => {
+    const sandbox = new FakeSandbox();
+    const result = await runCode({ ...runJob, source: "re" }, { sandbox });
+    expect(result.verdict).toBe("RE");
+    expect(result.stderr).toContain("ZeroDivisionError");
+  });
+
+  it("returns IE for unsupported languages", async () => {
+    const sandbox = new FakeSandbox();
+    const result = await runCode({ ...runJob, language: "cobol" }, { sandbox });
     expect(result.verdict).toBe("IE");
     expect(result.compileOutput).toContain("unsupported language");
     expect(sandbox.calls).toHaveLength(0);

@@ -36,21 +36,28 @@ npm run import-problem -- problems/<slug>
 | เรื่อง | ไฟล์ |
 |---|---|
 | verdicts, statuses, ค่าคงที่ | `packages/shared/src/verdicts.ts` |
+| advisory-lock namespaces (submission/run/import) | `packages/shared/src/locks.ts` |
 | protocol ระหว่างเว็บกับ judge (zod) | `packages/shared/src/protocol.ts` |
 | scoring / scoreboard | `packages/shared/src/scoring.ts` |
 | password/session crypto | `packages/shared/src/crypto.ts` |
 | schema `problem.yaml` | `packages/problem-format/src/schema.ts` |
 | loader โจทย์ | `packages/problem-format/src/loader.ts` |
-| SQL schema | `packages/db/sql/001_init.sql` |
+| SQL schema / migrations | `packages/db/sql/001_init.sql`, `002_code_runs.sql`, `003_languages_and_indexes.sql` |
+| import โจทย์ (+ upsert subtask/test) | `scripts/_import.ts` |
 | judge config | `apps/judge/src/config.ts` |
 | sandbox (isolate / direct) | `apps/judge/src/sandbox/` |
 | language adapter (Python) | `apps/judge/src/languages/python.ts` |
 | checkers | `apps/judge/src/checkers/compare.ts` |
-| logic การตรวจ + scoring | `apps/judge/src/runner.ts` |
+| logic การตรวจ + scoring + trial `runCode` | `apps/judge/src/runner.ts` |
 | worker loop | `apps/judge/src/main.ts`, `apps/judge/src/client.ts` |
 | API routes | `apps/web/src/app/api/**/route.ts` |
+| same-origin/CSRF helper | `apps/web/src/lib/request-origin.ts` |
+| active contest ต่อโจทย์ | `apps/web/src/lib/problem-access.ts` |
 | หน้าเว็บ | `apps/web/src/app/**/page.tsx` |
+| editor/ทดสอบโค้ด + console | `apps/web/src/components/SubmitForm.tsx` |
+| แสดงโจทย์ + ป้องกันคัดลอก | `apps/web/src/components/ProtectedStatement.tsx` |
 | auth/session ฝั่งเว็บ | `apps/web/src/lib/auth.ts` |
+| security headers / CSP | `apps/web/next.config.ts` |
 | compose/systemd | `infra/` |
 
 ## กติกาการแก้โค้ด
@@ -59,7 +66,11 @@ npm run import-problem -- problems/<slug>
 - `DirectSandbox` ต้อง scrub path ชั่วคราวออกจาก stderr เสมอ (ผู้ส่งไม่ควรเห็น path ในเครื่อง)
 - การเปลี่ยนรูป request/response ของ `/api/judge/*` ต้องแก้ `packages/shared/src/protocol.ts` และทั้งฝั่งเว็บกับ judge พร้อมกัน
 - route ของ judge ต้องตรวจ `Authorization: Bearer <JUDGE_TOKEN>` ผ่าน `isJudgeAuthorized` ทุกครั้ง
-- route ที่แก้ข้อมูลของผู้ใช้ต้องตรวจ session และ role (`getSessionUser`, `requireAdmin`)
+- route ที่แก้ข้อมูลของผู้ใช้ต้องตรวจ session และ role (`getSessionUser`, `requireAdmin`); cookie-authenticated mutations ต้องเรียก `isSameOriginRequest(req)` และตอบ 403 ถ้าไม่ผ่าน (ดูรายการใน docs/security.md)
+- route/page ที่ให้ผู้ใช้เห็นโจทย์ต้องเช็ค active contest ผ่าน `findActiveContestForProblem` (ยกเว้น admin) — ทั้งหน้าโจทย์ หน้าประวัติ และ `/api/submissions`, `/api/runs`
+- ภาษาที่ส่งต้องอยู่ใน `problems.languages` ของข้อนั้นและใน `LANGUAGES`; `problem.yaml` schema ใช้ `z.enum(LANGUAGES)`
+- คิว/คะแนนต้องแยกตาม `contest_id`; การสร้าง contest ต้องปฏิเสธช่วงเวลาซ้อนทับ; การสร้าง submission/run/import ใช้ advisory locks ตาม `packages/shared/src/locks.ts` (user + problem slug)
+- `scripts/_import.ts` ต้องรักษา id ของ subtask/test เดิม (upsert by key) และปฏิเสธระหว่างมี submission `queued`/`judging`
 - SQL ใช้ parameterized queries (`$1`, `$2`, ...) เสมอ ห้ามต่อ string จากผู้ใช้
 - หน้าเว็บที่อ่าน cookie/DB ต้องมี `export const dynamic = "force-dynamic"` (Next 16: `params` และ `cookies()` เป็น async)
 - UI ภาษาไทย; ข้อความ error ที่ส่งถึงผู้ใช้ควรเป็นภาษาไทย (ยกเว้น log/internal)
@@ -68,9 +79,10 @@ npm run import-problem -- problems/<slug>
 
 ## การทดสอบ
 
-- `npm test` รัน Vitest: scoring, crypto, problem loader, parse isolate meta, checkers, runner (fake sandbox), และ integration test ที่รัน Python จริงผ่าน `DirectSandbox` (`runner.direct.test.ts`)
+- `npm test` รัน Vitest: scoring, crypto, problem loader/schema, parse isolate meta, checkers, runner (fake sandbox), trial `runCode` (fake + DirectSandbox), protocol schemas, same-origin helper, Python highlighter
 - CI ใช้ GitHub-hosted runner (Ubuntu + Python 3) เท่านั้น — ห้ามผูก self-hosted runner กับ repo สาธารณะ
-- ส่วนที่ยังไม่มี automated test: API routes ของ Next (ต้องมี PostgreSQL) — ทดสอบมือก่อน release
+- ส่วนที่ยังไม่มี automated test: API routes ของ Next และหน้าเว็บ (ต้องมี PostgreSQL) — ทดสอบมือ/สคริปต์ E2E กับ Postgres จริงก่อน release
+- `apps/web/AGENTS.md` ถูกสร้างโดย `next dev`/`next build` (คำแนะนำของ Next 16) — ไม่ต้องแก้เนื้อหา; commit ไว้เพื่อให้ working tree สะอาด
 
 ## การเพิ่มภาษาโปรแกรมใหม่
 
@@ -86,3 +98,11 @@ npm run import-problem -- problems/<slug>
 - อย่ารัน isolate ใน Docker หรือ WSL2 — ต้องเป็น Linux host/VM จริง
 - ใน sandbox ใช้ `/usr/bin/python3 -I -B` เป็นค่าเริ่มต้น; ถ้า path นี้ไม่มีบนเครื่อง ให้แก้ที่ adapter ไม่ใช่ที่ runner
 - ดู mapping ของ meta (`status: RE/SG/TO/XX`, `cg-oom-killed`, `exitsig`) ใน `apps/judge/src/sandbox/isolate.ts` และ `meta.ts`
+
+## UI / ข้อความโจทย์
+
+- หน้า `/problems/[slug]` เป็น workspace 3 คอลัมน์ (sidebar ข้อมูลข้อ / โจทย์ Markdown+KaTeX / แผงเขียนโค้ด)
+- `SubmitForm` เก็บร่างใน `localStorage` key `npc:draft:v2:<userId>:<problemId>` และส่ง `languages` ที่ข้อนั้นรองรับจาก server
+- `ProtectedStatement` ป้องกันคัดลอก/เลือก/คลิกขวาเฉพาะใน `<article>` ของโจทย์ (keydown ต้องไม่บล็อกทั้งหน้า)
+- ธีมสว่าง/มืดใช้แอตทริบิวต์ `data-theme` บน `<html>` (ไม่ใช้ dependency ภายนอก)
+- ข้อความ error ที่แสดงผู้ใช้เป็นภาษาไทย

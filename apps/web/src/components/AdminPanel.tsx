@@ -171,7 +171,13 @@ export function AdminPanel({
           </label>
           <label className="field">
             รหัสผ่านเริ่มต้น (อย่างน้อย 8 ตัวอักษร)
-            <input type="text" value={uPassword} onChange={(e) => setUPassword(e.target.value)} required />
+            <input
+              type="password"
+              value={uPassword}
+              onChange={(e) => setUPassword(e.target.value)}
+              autoComplete="new-password"
+              required
+            />
           </label>
           <label className="field">
             บทบาท

@@ -95,7 +95,7 @@ export function LoginForm({ siteKey }: { siteKey: string }) {
   }
 
   return (
-    <form className="card stack" onSubmit={onSubmit}>
+    <form className="login-form" onSubmit={onSubmit}>
       <label className="field">
         ชื่อผู้ใช้
         <input
@@ -117,9 +117,9 @@ export function LoginForm({ siteKey }: { siteKey: string }) {
           required
         />
       </label>
-      {siteKey ? <div ref={widgetRef} /> : null}
+      {siteKey ? <div className="turnstile-slot" ref={widgetRef} /> : null}
       {error ? <div className="alert alert-error">{error}</div> : null}
-      <button className="btn" type="submit" disabled={busy}>
+      <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
         {busy ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบ"}
       </button>
       <p className="muted small" style={{ margin: 0 }}>

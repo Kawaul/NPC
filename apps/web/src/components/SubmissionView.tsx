@@ -102,7 +102,7 @@ export function SubmissionView({ id }: { id: number }) {
 
   if (!data) {
     return (
-      <div className="card">
+      <div className="panel">
         {error ? (
           <div className="alert alert-error">{error}</div>
         ) : (
@@ -114,102 +114,122 @@ export function SubmissionView({ id }: { id: number }) {
 
   const s = data.submission;
   const pending = s.status === "queued" || s.status === "judging";
+  const tone = s.verdict ?? s.status;
+  const statusLabel = STATUS_LABELS[s.status as SubmissionStatus] ?? s.status;
+  const ratio = s.maxScore > 0 ? Math.max(0, Math.min(100, (s.score / s.maxScore) * 100)) : 0;
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <div className="between">
+    <div className="stack" style={{ gap: 18 }}>
+      <nav className="crumbs" aria-label="เส้นทาง">
+        <Link href="/problems">← โจทย์ทั้งหมด</Link>
+        <span className="crumb-sep">/</span>
+        <Link href={`/problems/${s.problemSlug}`}>{s.problemTitle}</Link>
+        <span className="crumb-sep">/</span>
+        <span className="mono">#{s.id}</span>
+      </nav>
+
+      <div className="result-head">
         <div>
-          <h1 className="page-title">
-            ผลการตรวจ #{s.id}{" "}
-            {s.verdict ? (
-              <span className={`badge badge-${s.verdict}`} title={verdictLabel(s.verdict)}>
-                {s.verdict}
-              </span>
-            ) : null}
-          </h1>
-          <p className="page-sub" style={{ marginBottom: 0 }}>
-            ข้อ <Link href={`/problems/${s.problemSlug}`}>{s.problemTitle}</Link> · ภาษา {s.language} ·
-            ส่งเมื่อ {fmtTime(s.createdAt)}
+          <h1 className="page-title">ผลการตรวจ #{s.id}</h1>
+          <p className="page-sub">
+            ข้อ {s.problemTitle} · ภาษา {s.language} · ส่งเมื่อ {fmtTime(s.createdAt)}
           </p>
         </div>
-        <Link className="btn btn-ghost" href={`/problems/${s.problemSlug}`}>
+        <Link className="btn btn-secondary" href={`/problems/${s.problemSlug}`}>
           กลับไปที่โจทย์
         </Link>
       </div>
 
       {error ? <div className="alert alert-error">{error}</div> : null}
 
-      <div className="card stack">
-        <div className="summary-grid">
-          <div className="stat">
-            <div className="k">สถานะ</div>
-            <div className="v">
-              <span className={`badge badge-${s.status}`}>
-                {STATUS_LABELS[s.status as SubmissionStatus] ?? s.status}
-              </span>
-            </div>
+      <section className={`result-hero tone-${tone}`} aria-label="สรุปผลการตรวจ">
+        <div>
+          <div className={`verdict-code${s.verdict ? "" : " is-status"}`}>
+            {s.verdict ?? statusLabel}
           </div>
-          <div className="stat">
-            <div className="k">คะแนน</div>
-            <div className="v">
-              {s.score} / {s.maxScore}
-            </div>
-          </div>
-          <div className="stat">
-            <div className="k">เวลาสูงสุด</div>
-            <div className="v">{fmtMs(s.timeMs)}</div>
-          </div>
-          <div className="stat">
-            <div className="k">หน่วยความจำสูงสุด</div>
-            <div className="v">{fmtMem(s.memoryKb)}</div>
-          </div>
-          <div className="stat">
-            <div className="k">ตรวจเสร็จเมื่อ</div>
-            <div className="v" style={{ fontSize: 14 }}>
-              {fmtTime(s.finishedAt)}
-            </div>
+          {s.verdict ? <div className="verdict-label">{verdictLabel(s.verdict)}</div> : null}
+        </div>
+        <div className="result-score">
+          <div className="result-score-label">คะแนน</div>
+          <div className="result-score-value">
+            {s.score}
+            <span>/{s.maxScore}</span>
           </div>
         </div>
+        <div className="result-bar" aria-hidden="true">
+          <span style={{ width: `${ratio}%` }} />
+        </div>
+      </section>
 
-        {pending ? (
-          <div className="alert alert-info">
-            {s.status === "queued"
-              ? "คำตอบอยู่ในคิว หน้านี้จะอัปเดตผลอัตโนมัติเมื่อเริ่มตรวจ"
-              : "กำลังตรวจคำตอบ หน้านี้จะอัปเดตผลอัตโนมัติ"}
+      <div className="stat-grid">
+        <div className="stat">
+          <div className="k">สถานะ</div>
+          <div className="v">
+            <span className={`badge badge-${s.status}`}>{statusLabel}</span>
           </div>
-        ) : null}
-
-        {s.compileOutput ? (
-          <div>
-            <h3>ข้อความจากขั้นตอนตรวจ syntax / ระบบ</h3>
-            <pre className="output">{s.compileOutput}</pre>
-          </div>
-        ) : null}
+        </div>
+        <div className="stat">
+          <div className="k">เวลาสูงสุด</div>
+          <div className="v mono">{fmtMs(s.timeMs)}</div>
+        </div>
+        <div className="stat">
+          <div className="k">หน่วยความจำสูงสุด</div>
+          <div className="v mono">{fmtMem(s.memoryKb)}</div>
+        </div>
+        <div className="stat">
+          <div className="k">ตรวจเสร็จเมื่อ</div>
+          <div className="v v-small">{fmtTime(s.finishedAt)}</div>
+        </div>
       </div>
 
-      {data.subtasks.length > 0 ? (
-        <div className="card">
-          <h2>คะแนนราย subtask</h2>
-          <div className="subtask-list">
-            {data.subtasks.map((st) => (
-              <div key={st.subtaskId} className={`subtask-chip ${st.passed ? "passed" : "failed"}`}>
-                <div className="between">
-                  <strong>{st.key}</strong>
-                  <span className={`badge ${st.passed ? "badge-AC" : "badge-WA"}`}>
-                    {st.passed ? "ผ่าน" : "ไม่ผ่าน"}
-                  </span>
-                </div>
-                <div className="muted small">
-                  {st.points} / {st.maxPoints} คะแนน
-                </div>
-              </div>
-            ))}
-          </div>
+      {pending ? (
+        <div className="alert alert-info">
+          {s.status === "queued"
+            ? "คำตอบอยู่ในคิว หน้านี้จะอัปเดตผลอัตโนมัติเมื่อเริ่มตรวจ"
+            : "กำลังตรวจคำตอบ หน้านี้จะอัปเดตผลอัตโนมัติ"}
         </div>
       ) : null}
 
+      {s.compileOutput ? (
+        <section className="panel">
+          <h3>ข้อความจากขั้นตอนตรวจ syntax / ระบบ</h3>
+          <pre className="output">{s.compileOutput}</pre>
+        </section>
+      ) : null}
+
+      {data.subtasks.length > 0 ? (
+        <section className="panel">
+          <h2>คะแนนราย subtask</h2>
+          <div className="subtask-grid">
+            {data.subtasks.map((st) => {
+              const pct = st.maxPoints > 0 ? Math.round((st.points / st.maxPoints) * 100) : 0;
+              return (
+                <div
+                  key={st.subtaskId}
+                  className={`subtask-card ${st.passed ? "is-passed" : "is-failed"}`}
+                >
+                  <div className="subtask-top">
+                    <span className="subtask-key">{st.key}</span>
+                    <span className={`badge badge-${st.passed ? "AC" : "WA"}`}>
+                      {st.passed ? "ผ่าน" : "ไม่ผ่าน"}
+                    </span>
+                  </div>
+                  <div className="subtask-points">
+                    <strong>{st.points}</strong>
+                    <span>/ {st.maxPoints} คะแนน</span>
+                  </div>
+                  <div className="subtask-bar" aria-hidden="true">
+                    <span style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
       {data.tests.length > 0 ? (
-        <div className="card">
+        <section className="panel">
           <h2>ผลรายเทสต์</h2>
           <div className="table-wrap">
             <table>
@@ -233,15 +253,15 @@ export function SubmissionView({ id }: { id: number }) {
                         {t.verdict}
                       </span>
                     </td>
-                    <td className="num">{fmtMs(t.timeMs)}</td>
-                    <td className="num">{fmtMem(t.memoryKb)}</td>
+                    <td className="num mono">{fmtMs(t.timeMs)}</td>
+                    <td className="num mono">{fmtMem(t.memoryKb)}</td>
                     <td className="small muted">{t.message ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       ) : null}
     </div>
   );

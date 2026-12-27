@@ -35,16 +35,22 @@
 1. ผู้ใช้ส่งโค้ดที่หน้าโจทย์ → `POST /api/submissions`
    - ตรวจ session, Problem ต้องอยู่ในรอบที่เปิดอยู่ (แอดมินส่งได้ตลอด), ภาษา, ขนาดโค้ด ≤ 100,000 ตัวอักษร
    - ตรวจ rate limit: ผู้ใช้ส่งได้ไม่ถี่กว่า 5 วินาที, มีงานค้างต่อ (user, problem) ได้ไม่เกิน 1 งาน (unique partial index), งานค้างทั้งระบบไม่เกิน 200 → 429/503 ตามกรณี
-   - บันทึกแถว `submissions` สถานะ `queued` พร้อม `max_score` = ผลรวมคะแนน subtask
+   - บันทึกแถว `submissions` สถานะ `queued` พร้อม `max_score` = ผลรวมคะแนน subtask และ `contest_id` ของรอบที่รับส่ง
+- การทดสอบโค้ด (`POST /api/runs`) ใช้กติกาเดียวกัน (login, ภาษาของข้อ, รอบที่เปิดอยู่, ขนาดอินพุต ≤ 20,000 ตัวอักษร)
+  แต่เก็บในตาราง `code_runs`, จำกัด cooldown 800 ms ต่อคน, งานค้างต่อคนไม่เกิน 3 งาน, งานค้างทั้งระบบไม่เกิน 20 งาน;
+  worker รันด้วย syntax check + sandbox เดียวกันแต่ไม่มี expected output/คะแนน (verdict `OK/CE/RE/TLE/MLE/OLE/IE`);
+  ผลลัพธ์เก็บ stdout/stderr/เวลา/หน่วยความจำ และลบงานที่เสร็จแล้วเมื่อเกิน 7 วัน (prune ตอน claim)
 2. worker เรียก `POST /api/judge/claim` (long-poll สูงสุด 10 วินาที)
-   - เว็บหา stale leases (`status='judging' AND lease_expires_at < now()`) แล้ว requeue หรือ mark error ถ้า attempts ครบ 3
-   - เลือกงาน `queued` ที่ผู้ใช้มีงานสถานะ `judging` น้อยที่สุดก่อน แล้วจึง FIFO ตาม `created_at, id`
-   - อัปเดตเป็น `judging`, ตั้ง `lease_expires_at`, `attempts += 1`, คืน `JudgeJob` (source + metadata + subtasks/tests)
+   - เว็บหา stale leases (`status='judging'`/`code_runs.status='running'` และ `lease_expires_at < now()`) แล้ว requeue หรือ mark error ถ้า attempts ครบ 3
+   - สลับลำดับการตรวจคิว `submissions` กับ `code_runs` แต่ละรอบ (คิวที่มีงานก่อนหน้าไม่ถาวร) เพื่อไม่ให้คิวใดอด
+   - เลือกงาน `submissions` ที่ผู้ใช้มีงานสถานะ `judging` น้อยที่สุดก่อน แล้วจึง FIFO ตาม `created_at, id`
+     (คิว `code_runs` เป็น FIFO); อัปเดตเป็น `judging`/`running`, ตั้ง `lease_expires_at`, `attempts += 1`, คืน `{ job, run }`
+     โดยมีเพียงตัวใดตัวหนึ่งไม่เป็น null (หรือทั้งคู่ null เมื่อไม่มีงาน)
 3. worker ตรวจ syntax (`/usr/bin/python3 -I -B -c "import ast..."`) → ถ้าพลาดตอบ `CE` ทันที
 4. worker รันเทสต์ตาม subtask ตามลำดับ; ถ้าเทสต์ใดไม่ `AC` ให้หยุดเฉพาะ subtask นั้น แล้วไป subtask ถัดไป
-5. ระหว่างตรวจ worker ส่ง `POST /api/judge/heartbeat` ทุกประมาณ 1/3 ของ lease เพื่อต่ออายุ
-6. worker ส่ง `POST /api/judge/report` พร้อมผลทั้งหมด → เว็บอัปเดต `submissions`, ลบ/เขียน `test_results` และ `subtask_results` ใน transaction เดียว
-7. หน้า `/submissions/[id]` poll `GET /api/submissions/[id]` ทุก 1.5 วินาทีจนกว่าสถานะจะเป็น `done`/`error`
+5. ระหว่างตรวจ worker ส่ง `POST /api/judge/heartbeat` ทุกประมาณ 1/3 ของ lease เพื่อต่ออายุ (ส่ง `submissionId` หรือ `runId` อย่างใดอย่างหนึ่ง)
+6. worker ส่ง `POST /api/judge/report` (งานส่ง) หรือ `POST /api/judge/run/report` (ทดสอบโค้ด) พร้อมผล → เว็บอัปเดตแถวและผลรายเทสต์/subtask ใน transaction เดียว
+7. หน้า `/submissions/[id]` และหน้าโจทย์ (console) poll API ทุกช่วงสั้นๆ จนกว่าสถานะจะเป็น `done`/`error`
 
 ## สถานะของ submission
 
@@ -59,15 +65,21 @@
 
 - `users`, `sessions` (token hash เท่านั้น)
 - `contests`, `problems`, `subtasks`, `tests`, `contest_problems`
-- `submissions` — ข้อมูลคำตอบ + สถานะ + ผลรวม + lease (`claimed_by`, `claimed_at`, `lease_expires_at`, `attempts`)
-- `test_results`, `subtask_results` — ผลละเอียดต่อ submission
+- `submissions`, `test_results`, `subtask_results`
+- `code_runs` (migration `002_code_runs.sql`) — งานทดสอบโค้ด: source/input/ผลลัพธ์/lease/attempts
+- `problems.languages TEXT[]` (migration `003_languages_and_indexes.sql`) — รายการภาษาที่ข้อนั้นรองรับ
 
 index สำคัญ:
 
 - `submissions_queue_idx (status, created_at, id)` — การ claim
 - `submissions_one_active_idx (user_id, problem_id) WHERE status IN ('queued','judging')` — กันส่งซ้อนต่อข้อ
 - `submissions_user_created_idx` — cooldown และประวัติ
-- `submissions_finished_idx (finished_at) WHERE status='done'` — scoreboard
+- `submissions_finished_idx (finished_at) WHERE status='done'` / `submissions_contest_done_idx (contest_id, problem_id, user_id) WHERE status='done'` — scoreboard/คะแนนดีที่สุดแยกตามรอบ
+- `code_runs_queue_idx (status, created_at, id)`, `code_runs_cleanup_idx (finished_at) WHERE status IN ('done','error')`
+
+การกัน race: การสร้าง submission/run ใช้ transaction + `pg_advisory_xact_lock` ต่อผู้ใช้ (namespace 1001/1002) และล็อกต่อโจทย์
+(`hashtextextended(slug, 1003)`) ร่วมกับ `scripts/_import.ts` เพื่อไม่ให้ import เปลี่ยนเทสต์ระหว่างมีงานรอตรวจ/กำลังตรวจ;
+การสร้างรอบแข่งขันตรวจช่วงเวลาซ้อนทับและ insert ใน transaction ภายใต้ `pg_advisory_xact_lock(1004)` (`CONTEST_CREATE_LOCK_ID`)
 
 ## ขนาดและประสิทธิภาพ
 

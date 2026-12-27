@@ -4,6 +4,7 @@ import { ROLES } from "@npc/shared";
 import { hashPassword } from "@npc/shared/crypto";
 import { getPool } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
+import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +17,9 @@ const bodySchema = z.object({
 });
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "คำขอต้องมาจากหน้าเว็บนี้เท่านั้น" }, { status: 403 });
+  }
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "ต้องเป็นแอดมิน" }, { status: 403 });
 

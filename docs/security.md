@@ -47,16 +47,25 @@
 
 ### Authorization
 
-- หน้าจอ `/problems`, `/problems/[slug]`, `/submissions/[id]`, `/scoreboard` ต้อง login (redirect ไป `/login`)
-- `GET /api/submissions/[id]`: เจ้าของหรือแอดมินเท่านั้น (คนอื่นได้ 404)
+- หน้าเว็บที่ต้อง login: `/problems`, `/problems/[slug]`, `/submissions/[id]`, `/scoreboard` และหน้าประวัติ/ทดสอบของข้อ
+  (`/problems/[slug]/code` redirect ไปหน้าโจทย์) — ผู้ที่ยังไม่ login ถูก redirect ไป `/login`
+- ผู้ใช้ทั่วไปเห็นเฉพาะโจทย์ที่ผูกกับรอบแข่งขันที่กำลังเปิดอยู่ (ทั้งหน้าโจทย์ หน้าประวัติ และ API ที่เกี่ยวข้อง); แอดมินดู/ทดสอบได้ทุกข้อแม้นอกเวลารอบ
+- `GET /api/submissions/[id]`: เจ้าของหรือแอดมินเท่านั้น (คนอื่นได้ 404); `GET /api/runs/[id]`: เจ้าของหรือแอดมินเท่านั้น (คนอื่นได้ 404)
 - API `/api/admin/*`: ต้องเป็น role `admin` (403)
-- การส่ง: ผู้ใช้ต้อง login; โจทย์ต้องอยู่ในรอบที่เปิดอยู่ (`now()` อยู่ zwischen `start_at` และ `end_at`) ยกเว้นแอดมิน; หน้าโจทย์แสดงฟอร์มส่งเฉพาะเมื่อส่งได้
-- หน้า `/scoreboard` แสดงเฉพาะผู้ใช้ role `contestant`
+- การส่ง/ทดสอบโค้ด: ผู้ใช้ต้อง login; โจทย์ต้องอยู่ในรอบที่เปิดอยู่ (`now()` อยู่ระหว่าง `start_at` และ `end_at`) ยกเว้นแอดมิน;
+  ภาษาต้องอยู่ใน `languages` ของข้อนั้นและมี adapter ใน worker
+  หน้า `/problems/[slug]` แสดงฟอร์มเฉพาะเมื่อส่งได้และมีภาษาที่รองรับ
+- หน้า `/scoreboard` แสดงเฉพาะผู้ใช้ role `contestant` และกรองคะแนนด้วย `contest_id` ของรอบที่เปิดอยู่
 
-### CSRF
+### CSRF / same-origin
 
-- Cookie เป็น `SameSite=Lax` และ API ที่แก้ข้อมูลรับเฉพาะ `POST` แบบ JSON (`content-type: application/json`) — ฟอร์ม cross-site ปกติส่ง cookie ไม่ได้ในบริบทนี้
-- ยังไม่มี CSRF token โดยเฉพาะ; หากเปิดให้ใช้ subdomain เดียวกันหลายแอป ควรเพิ่มการตรวจ `Origin`/token
+- Cookie เป็น `SameSite=Lax` และ API ที่แก้ข้อมูลรับเฉพาะ `POST` แบบ JSON (`content-type: application/json`)
+- เสริมด้วย `isSameOriginRequest` (`apps/web/src/lib/request-origin.ts`) ทุก route ที่แก้ข้อมูลด้วย cookie
+  (`/api/auth/login`, `/api/auth/logout`, `/api/submissions`, `/api/runs`, `/api/admin/*`):
+  - ถ้ามี `Origin` ต้องมี host ตรงกับ `Host`/`X-Forwarded-Host` ของคำขอ (รองรับหลาย host ที่ Cloudflare/proxy ส่งมา) และเป็น http/https เท่านั้น
+  - ถ้าไม่มี `Origin` แต่มี `Sec-Fetch-Site` ต้องเป็น `same-origin`, `same-site` หรือ `none` (cross-site ถูกปฏิเสธ 403)
+  - client ที่ไม่ใช่เบราว์เซอร์และไม่ส่ง header เหล่านี้ (curl, สคริปต์ทดสอบ) ผ่านได้
+- ยังไม่มี CSRF token ต่อ session; ถ้าเปิดหลายแอปใต้โดเมนเดียวกันควรเพิ่ม
 
 ## 3. การปกป้องข้อมูลและความลับ
 
@@ -65,7 +74,9 @@
 - Postgres และเว็บ bind แค่ `127.0.0.1` ใน compose — ไม่ expose สู่อินเทอร์เน็ต; firewall เปิดเฉพาะ 22 (จำกัด IP) และ 80/443 ถ้าจำเป็น (หรือใช้ tunnel อย่างเดียว)
 - `data/problems` (เฉลย/เทสต์) อยู่บน host ไม่ได้อยู่ใน image และไม่ถูกเสิร์ฟผ่าน HTTP; ต้องระวังไม่ให้ test data หลุดในคำถาม/issue สาธารณะ
 - ข้อความ error ที่ส่งให้ผู้ใช้: `compileOutput` สำหรับ CE, ข้อความสรุปต่อเทสต์ (ตัดที่ 300 ตัวอักษร), ไม่มี path ภายในหรือ stack trace ของระบบ
-- Source code ของผู้ใช้ถูกเก็บใน DB (`submissions.source`) — แอดมินและเจ้าของดูได้; ควรมีนโยบายลบข้อมูลหลังการแข่งขันหากจำเป็น
+- Source code ของผู้ใช้ถูกเก็บใน DB (`submissions.source`, `code_runs.source`) — แอดมินและเจ้าของดูได้; ควรมีนโยบายลบข้อมูลหลังการแข่งขันหากจำเป็น
+  (`code_runs` ที่เสร็จแล้วถูกลบอัตโนมัติหลัง 7 วันเมื่อ worker เรียก claim; `submissions` ไม่ถูกลบอัตโนมัติ)
+- ข้อความโจทย์ถูกป้องกันการคัดลอก/เลือก/คลิกขวาในคอมโพเนนต์ `ProtectedStatement` (เฉพาะบริเวณข้อความโจทย์) — เป็นมาตรการฝั่ง client เพื่อลดการคัดลอกไปเครื่องมือภายนอก ไม่สามารถซ่อนข้อความจาก view-source/devtools ได้จริง
 
 ## 4. เครือข่าย (อินเทอร์เน็ต-facing)
 
@@ -74,19 +85,27 @@
 - ตั้ง `NEXT_PUBLIC_TURNSTILE_SITE_KEY`/`TURNSTILE_SECRET_KEY` บน production; ถ้าไม่ตั้ง Turnstile จะถูกปิด
 - ใช้ HTTPS เท่านั้น (Cloudflare จัดการ) เพื่อให้ cookie `Secure` ทำงาน
 - Security headers จาก `next.config.ts`: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`
+- `Content-Security-Policy` (เฉพาะ `NODE_ENV=production`): `default-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`,
+  `base-uri 'self'`, `form-action 'self'`; script/style อนุญาต `'self' 'unsafe-inline'` เพราะ Next.js ฝัง inline bootstrap/streaming script
+  และ KaTeX/inline style; อนุญาต `https://challenges.cloudflare.com` สำหรับ Turnstile (script/connect/frame) เท่านั้น
+  — โหมด dev ไม่ส่ง CSP เพื่อให้ hot reload/React dev ทำงานได้
 
 ## 5. การปฏิเสธการให้บริการ (DoS)
 
 - จำกัดขนาด source 100,000 ตัวอักษร, งานค้างต่อคนต่อข้อ 1 งาน, cooldown 5 วินาทีต่อคน, งานค้างทั้งระบบ 200 งาน (เกินได้ 503)
 - งานค้างทั้งหมด 200 งาน × เวลาตรวจสูงสุด (number of tests × time limit) เป็นขอบเขตคร่าวๆ ของเวลาที่คิวจะช้าลง — ปรับได้ที่ค่าคงที่ใน `packages/shared/src/verdicts.ts`
-- Worker claim ใช้ `SKIP LOCKED` จึงไม่มีสอง worker ได้งานเดียวกัน
-- ยังไม่มี rate limit ต่อ IP สำหรับการส่ง (มีต่อ user ผ่าน cooldown) — Cloudflare ช่วยได้
+- Worker claim ใช้ `SKIP LOCKED` จึงไม่มีสอง worker ได้งานเดียวกัน; การสลับคิกระหว่าง submission กับ trial run ป้องกันคิวหนึ่งอด
+- Trial run ("ทดสอบโค้ด"): source ≤ 100,000 ตัวอักษร, custom input ≤ 20,000 ตัวอักษร, cooldown 800 ms ต่อคน,
+  งานค้างต่อคนไม่เกิน 3, งานค้างทั้งระบบไม่เกิน 20 (เกินได้ 429/503), output ที่จับต่อครั้งจำกัด 64 KB
+- ยังไม่มี rate limit ต่อ IP สำหรับการส่ง/ทดสอบ (มีต่อ user ผ่าน cooldown/advisory lock) — Cloudflare ช่วยได้
 
 ## 6. สิ่งที่ยังไม่ได้ทำ (ควรพิจารณาเพิ่มก่อนใช้กับผู้ใช้จำนวนมาก/สาธารณะ)
 
-- [ ] ตรวจ `Origin`/CSRF token สำหรับ API ที่แก้ข้อมูล
-- [ ] Content-Security-Policy (ต้องปรับให้เข้ากับ Next.js inline script และ Turnstile)
+- [x] ตรวจ `Origin`/same-origin (`isSameOriginRequest`) สำหรับ API ที่แก้ข้อมูล
+- [x] Content-Security-Policy (เปิดใน production; ยังต้องมี `'unsafe-inline'` ให้ Next.js/KaTeX)
+- [ ] CSRF token ต่อ session (ปัจจุบันอาศัย SameSite=Lax + ตรวจ Origin/Sec-Fetch-Site)
 - [ ] จำกัดชนิดไฟล์/ขนาดเทสต์ตอน import และ disk quota ของ sandbox
 - [ ] ลบ/ปิดบัญชีและ session ทั้งหมดเมื่อจบการแข่งขัน
 - [ ] Audit log การกระทำของแอดมิน
+- [ ] ล้าง `code_runs`/source ที่ไม่ใช้แล้วตามนโยบายความเป็นส่วนตัว (มี retention 7 วันสำหรับ trial runs แล้ว)
 - [ ] ทดสอบเจาะจง (penetration test) ก่อนใช้งานจริงกับผู้เข้าแข่งขันภายนอก

@@ -42,11 +42,13 @@ subtasks:
 - แต่ละ test key ต้องมีไฟล์ `<key>.in` และ `<key>.out` อยู่จริง (loader โยน `ProblemFormatError` ถ้าขาด)
 - `checker: float` ต้องระบุ `float_epsilon`
 
-> หมายเหตุ: `languages` ใน problem.yaml ถูก validate รูปแบบ แต่ยังไม่ได้บังคับใช้ตอนส่ง — ระบบตรวจภาษาได้เฉพาะที่มี adapter ใน worker (`python3`)
+- `languages` ต้องเป็นค่าที่อยู่ใน `LANGUAGES` (`packages/shared/src/verdicts.ts`) เท่านั้น และต้องมีอย่างน้อย 1 รายการ (ค่าเริ่มต้น `[python3]`)
+  — ระบบบังคับใช้ทั้งตอนส่งคำตอบและทดสอบโค้ด (ต้องมี adapter ใน worker และอยู่ในรายการของข้อนั้น)
 
 ## `statement.md`
 
-ข้อความโจทย์ภาษาไทย/อังกฤษแบบ Markdown (รองรับตาราง, โค้ด, สูตรคณิตศาสตร์แบบข้อความ) แสดงผ่าน `react-markdown`
+ข้อความโจทย์ภาษาไทย/อังกฤษแบบ Markdown (รองรับตาราง, โค้ด และสูตรคณิตศาสตร์ผ่าน `remark-math`/`rehype-katex`)
+แสดงผ่าน `react-markdown` พร้อมการป้องกันการคัดลอก/เลือกข้อความ (เฉพาะบริเวณข้อความโจทย์ ฝั่ง client)
 แนะนำให้ระบุข้อมูลนำเข้า, ข้อมูลส่งออก, ข้อจำกัด, subtask และตัวอย่าง
 
 ## เทสต์
@@ -54,6 +56,7 @@ subtasks:
 - ไฟล์อินพุต/เอาต์พุตเป็น text (UTF-8), ชื่อ `<key>.in` / `<key>.out`
 - ไม่มีขีดจำกัดขนาดไฟล์ในตัวระบบ — ระวังอย่าให้ไฟล์ใหญ่เกิน RAM ของ worker (worker อ่านเข้า string)
 - เทสต์ถูกคัดลอกไปที่ `<PROBLEMS_DIR>/<slug>/tests/` (ค่าเริ่มต้น `./data/problems` บน host) ตอน import; worker อ่านจากที่นั่น ไม่ได้อ่านจากฐานข้อมูล
+  — import ใช้ `PROBLEMS_DIR` ถ้าตั้งไว้ ไม่เช่นนั้นใช้ `NPC_PROBLEMS_DIR` เดียวกับ judge worker (ถ้าไม่ตั้งทั้งคู่เป็น `./data/problems`)
 
 ## การนำเข้า / อัปเดต
 
@@ -64,11 +67,16 @@ npm run import-problem -- path/to/my-problem
 สิ่งที่เกิดขึ้น (`scripts/_import.ts`):
 
 1. โหลดและ validate package ทั้งหมด (ถ้าผิดจะไม่แตะ DB)
-2. คัดลอกไฟล์เทสต์, `statement.md`, `problem.yaml` ไปที่ `<PROBLEMS_DIR>/<slug>/`
-3. ใน transaction เดียว: upsert `problems` ตาม slug, ลบ `subtasks` เดิมทั้งหมดของข้อนี้แล้วใส่ใหม่ (tests และผลรายเทสต์/subtask เดิมของข้อนี้จะถูกลบตาม cascade), ส่วน `submissions` เดิมยังอยู่และคะแนน/verdict เดิมไม่เปลี่ยน
-4. ถ้าจะผูกเข้าสู่รอบแข่งขัน ให้ใช้หน้า `/admin` (หรือ API `POST /api/admin/contests/:id/problems`)
+2. เริ่ม transaction + ล็อกต่อโจทย์ด้วย `pg_advisory_xact_lock(hashtextextended(slug, 1003))` (ล็อกเดียวกับตอนสร้าง submission/run)
+   และปฏิเสธถ้ามี `submissions` สถานะ `queued`/`judging` ของโจทย์นี้
+3. คัดลอกไฟล์เทสต์, `statement.md`, `problem.yaml` ไปที่ `<PROBLEMS_DIR>/<slug>/`
+4. upsert `problems` ตาม slug (รวม `languages`) และ upsert `subtasks`/`tests` **ตาม key เดิม** เพื่อรักษา id:
+   - subtask/test ที่ยังมีอยู่ในแพ็กเกจถูกอัปเดต points/position/subtask โดยไม่เปลี่ยน id → ผลรายเทสต์/subtask ของ submission เดิมยังอ่านได้
+   - subtask/test ที่ถูกลบออกจากแพ็กเกจจะถูกลบ (cascade เฉพาะผลของรายการนั้น)
+5. หลัง commit ลบไฟล์ `.in/.out` ที่ไม่ใช้แล้วใน `<PROBLEMS_DIR>/<slug>/tests`
 
-> ถ้า import ทับโจทย์ระหว่างที่มีคนส่งคำตอบอยู่ อาจทำให้ `test_id`/`subtask_id` ในผลของงานที่กำลังตรวจไม่ตรงกับของใหม่ — ควร import/แก้โจทย์ก่อนเปิดรอบ หรือปิดรับส่งก่อน
+> ถ้าจะผูกเข้าสู่รอบแข่งขัน ให้ใช้หน้า `/admin` (หรือ API `POST /api/admin/contests/:id/problems`)
+> ระหว่างมีงานรอตรวจ/กำลังตรวจอยู่ การ import จะถูกปฏิเสธ — ควร import/แก้โจทย์ก่อนเปิดรอบ หรือรอคิวว่างก่อน
 
 ## Checker
 

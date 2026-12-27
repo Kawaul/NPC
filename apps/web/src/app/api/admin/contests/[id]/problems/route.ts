@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { getPool } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
+import { isSameOriginRequest } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,9 @@ export async function POST(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "คำขอต้องมาจากหน้าเว็บนี้เท่านั้น" }, { status: 403 });
+  }
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "ต้องเป็นแอดมิน" }, { status: 403 });
 

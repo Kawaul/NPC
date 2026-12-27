@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CHECKERS } from "@npc/shared";
+import { CHECKERS, LANGUAGES } from "@npc/shared";
 
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const KEY_RE = /^[A-Za-z0-9_-]+$/;
@@ -18,7 +18,7 @@ export const problemYamlSchema = z
     memory_limit_mb: z.number().int().min(32).max(4096),
     checker: z.enum(CHECKERS).default("token"),
     float_epsilon: z.number().positive().max(1).optional(),
-    languages: z.array(z.string().min(1)).min(1).default(["python3"]),
+    languages: z.array(z.enum(LANGUAGES)).min(1).default(["python3"]),
     subtasks: z.array(subtaskSchema).min(1),
   })
   .superRefine((p, ctx) => {

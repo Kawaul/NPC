@@ -46,6 +46,15 @@ describe("problemYamlSchema", () => {
     ).toBe(true);
   });
 
+  it("rejects unsupported languages", () => {
+    expect(
+      problemYamlSchema.safeParse({ ...valid, languages: ["cobol"] }).success,
+    ).toBe(false);
+    expect(
+      problemYamlSchema.safeParse({ ...valid, languages: [] }).success,
+    ).toBe(false);
+  });
+
   it("rejects bad slugs and zero-point subtasks", () => {
     expect(problemYamlSchema.safeParse({ ...valid, slug: "Bad Slug" }).success).toBe(false);
     expect(

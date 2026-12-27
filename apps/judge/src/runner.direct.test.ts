@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { JudgeJob } from "@npc/shared";
 import { describe, expect, it } from "vitest";
-import { judgeSubmission } from "./runner";
+import { judgeSubmission, runCode } from "./runner";
 import { DirectSandbox } from "./sandbox/direct";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -70,5 +70,37 @@ describe("judgeSubmission + DirectSandbox (real python)", () => {
     expect(result.testResults[0]!.verdict).toBe("RE");
     expect(result.testResults[0]!.message).toContain("ZeroDivisionError");
     expect(result.testResults[0]!.message).not.toContain("npc-direct-");
+  }, 30_000);
+});
+
+describe("runCode + DirectSandbox (real python)", () => {
+  const sandbox = new DirectSandbox();
+  const runJob = {
+    runId: 1,
+    language: "python3",
+    source: "a, b = map(int, input().split())\nprint(a + b)\n",
+    input: "3 4\n",
+    timeLimitMs: 2000,
+    memoryLimitMb: 256,
+  };
+
+  it("runs code with custom input and returns stdout", async () => {
+    const result = await runCode(runJob, { sandbox });
+    expect(result.verdict).toBe("OK");
+    expect(result.stdout.replace(/\r\n/g, "\n")).toBe("7\n");
+    expect(result.compileOutput).toBeNull();
+  }, 30_000);
+
+  it("reports CE for a syntax error without leaking temp paths", async () => {
+    const result = await runCode({ ...runJob, source: "def broken(:\n  pass\n" }, { sandbox });
+    expect(result.verdict).toBe("CE");
+    expect(result.compileOutput ?? "").not.toContain("npc-direct-");
+  }, 30_000);
+
+  it("reports RE with stderr for a runtime error without leaking temp paths", async () => {
+    const result = await runCode({ ...runJob, source: "a, b = map(int, input().split())\nprint(a // 0)\n" }, { sandbox });
+    expect(result.verdict).toBe("RE");
+    expect(result.stderr).toContain("ZeroDivisionError");
+    expect(result.stderr).not.toContain("npc-direct-");
   }, 30_000);
 });

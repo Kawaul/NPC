@@ -1,6 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { NextResponse, type NextRequest } from "next/server";
-import { judgeClaimRequestSchema, MAX_JUDGE_ATTEMPTS, type JudgeJob } from "@npc/shared";
+import {
+  judgeClaimRequestSchema,
+  MAX_JUDGE_ATTEMPTS,
+  RUN_RETENTION_DAYS,
+  type JudgeJob,
+  type JudgeRunJob,
+} from "@npc/shared";
 import { getPool } from "@/lib/db";
 import { isJudgeAuthorized } from "@/lib/judge-auth";
 
@@ -10,6 +16,12 @@ export const dynamic = "force-dynamic";
 const LONG_POLL_MS = 10_000;
 const POLL_INTERVAL_MS = 400;
 const REQUEUE_EVERY_MS = 2000;
+const PRUNE_EVERY_MS = 10 * 60_000;
+
+// Shared across long-poll requests in this server process: alternate trial
+// runs and submissions as the first queue checked so neither starves.
+let preferRunsNext = false;
+let nextPruneAt = 0;
 
 interface ClaimedRow {
   id: string;
@@ -17,6 +29,18 @@ interface ClaimedRow {
   language: string;
   source: string;
   attempts: number;
+}
+interface ClaimedRunRow {
+  id: string;
+  problem_id: string;
+  language: string;
+  source: string;
+  input: string;
+}
+interface RunProblemRow {
+  id: string;
+  time_limit_ms: number;
+  memory_limit_mb: number;
 }
 interface ProblemRow {
   id: string;
@@ -56,6 +80,88 @@ async function requeueStale(): Promise<void> {
        AND lease_expires_at < now()`,
     [MAX_JUDGE_ATTEMPTS],
   );
+}
+
+/** Return trial runs whose worker stopped renewing its lease to the queue. */
+async function requeueStaleRuns(): Promise<void> {
+  await getPool().query(
+    `UPDATE code_runs
+     SET status = CASE WHEN attempts >= $1 THEN 'error' ELSE 'queued' END,
+         verdict = CASE WHEN attempts >= $1 THEN 'IE' ELSE verdict END,
+         error_message = CASE WHEN attempts >= $1 THEN 'trial run failed after maximum attempts' ELSE error_message END,
+         claimed_by = NULL,
+         claimed_at = NULL,
+         lease_expires_at = NULL,
+         finished_at = CASE WHEN attempts >= $1 THEN now() ELSE finished_at END
+     WHERE status = 'running'
+       AND lease_expires_at IS NOT NULL
+       AND lease_expires_at < now()`,
+    [MAX_JUDGE_ATTEMPTS],
+  );
+}
+
+/** Delete completed trial runs older than the retention window (small batches). */
+async function pruneOldRuns(): Promise<void> {
+  await getPool().query(
+    `DELETE FROM code_runs
+     WHERE id IN (
+       SELECT id FROM code_runs
+       WHERE status IN ('done', 'error')
+         AND finished_at IS NOT NULL
+         AND finished_at < now() - make_interval(days => $1)
+       LIMIT 500
+     )`,
+    [RUN_RETENTION_DAYS],
+  );
+}
+
+async function claimOneRun(workerId: string, leaseSeconds: number): Promise<JudgeRunJob | null> {
+  const pool = getPool();
+  const claimed = await pool.query<ClaimedRunRow>(
+    `UPDATE code_runs r
+     SET status = 'running',
+         claimed_by = $1,
+         claimed_at = now(),
+         lease_expires_at = now() + make_interval(secs => $2::double precision),
+         attempts = r.attempts + 1,
+         started_at = COALESCE(r.started_at, now())
+     WHERE r.id = (
+       SELECT q.id FROM code_runs q
+       WHERE q.status = 'queued'
+       ORDER BY q.created_at ASC, q.id ASC
+       FOR UPDATE OF q SKIP LOCKED
+       LIMIT 1
+     )
+     RETURNING r.id, r.problem_id, r.language, r.source, r.input`,
+    [workerId, leaseSeconds],
+  );
+  const row = claimed.rows[0];
+  if (!row) return null;
+
+  const problemRes = await pool.query<RunProblemRow>(
+    "SELECT id, time_limit_ms, memory_limit_mb FROM problems WHERE id = $1",
+    [row.problem_id],
+  );
+  const problem = problemRes.rows[0];
+  if (!problem) {
+    await pool.query(
+      `UPDATE code_runs
+       SET status = 'error', verdict = 'IE', error_message = 'problem not found',
+           finished_at = now(), lease_expires_at = NULL
+       WHERE id = $1`,
+      [row.id],
+    );
+    return null;
+  }
+
+  return {
+    runId: Number(row.id),
+    language: row.language,
+    source: row.source,
+    input: row.input,
+    timeLimitMs: problem.time_limit_ms,
+    memoryLimitMb: problem.memory_limit_mb,
+  };
 }
 
 /**
@@ -174,12 +280,29 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let lastRequeue = 0;
     for (;;) {
       if (Date.now() - lastRequeue >= REQUEUE_EVERY_MS) {
-        await requeueStale();
+        await Promise.all([requeueStale(), requeueStaleRuns()]);
         lastRequeue = Date.now();
       }
-      const job = await claimOne(workerId, leaseSeconds);
-      if (job) return NextResponse.json({ job }, { headers });
-      if (Date.now() >= deadline) return NextResponse.json({ job: null }, { headers });
+      if (Date.now() >= nextPruneAt) {
+        nextPruneAt = Date.now() + PRUNE_EVERY_MS;
+        await pruneOldRuns().catch((err) => {
+          console.error("[judge/claim] prune failed:", err);
+        });
+      }
+      const checkRunsFirst = preferRunsNext;
+      preferRunsNext = !preferRunsNext;
+      if (checkRunsFirst) {
+        const run = await claimOneRun(workerId, leaseSeconds);
+        if (run) return NextResponse.json({ job: null, run }, { headers });
+        const job = await claimOne(workerId, leaseSeconds);
+        if (job) return NextResponse.json({ job, run: null }, { headers });
+      } else {
+        const job = await claimOne(workerId, leaseSeconds);
+        if (job) return NextResponse.json({ job, run: null }, { headers });
+        const run = await claimOneRun(workerId, leaseSeconds);
+        if (run) return NextResponse.json({ job: null, run }, { headers });
+      }
+      if (Date.now() >= deadline) return NextResponse.json({ job: null, run: null }, { headers });
       await sleep(POLL_INTERVAL_MS);
     }
   } catch (err) {

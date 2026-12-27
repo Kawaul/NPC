@@ -4,25 +4,65 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { JudgeClient } from "./client";
 import { loadConfig, type JudgeConfig } from "./config";
-import { judgeSubmission } from "./runner";
+import { RUN_OUTPUT_LIMIT_KB } from "@npc/shared";
+import { runCode, judgeSubmission } from "./runner";
 import { createSandbox, type Sandbox } from "./sandbox";
 
 export async function runWorkerLoop(
   cfg: JudgeConfig,
-  client: Pick<JudgeClient, "claim" | "heartbeat" | "report">,
+  client: Pick<
+    JudgeClient,
+    "claim" | "heartbeat" | "heartbeatRun" | "report" | "reportRun"
+  >,
   sandbox: Sandbox,
   boxId: number,
   shouldStop: () => boolean,
 ): Promise<void> {
   while (!shouldStop()) {
-    let job;
+    let claimed;
     try {
-      job = await client.claim(cfg.workerId, cfg.leaseSeconds);
+      claimed = await client.claim(cfg.workerId, cfg.leaseSeconds);
     } catch (err) {
       console.error(`[judge ${boxId}] claim failed: ${(err as Error).message}`);
       await sleep(cfg.pollIntervalMs * 2);
       continue;
     }
+
+    if (claimed.run) {
+      const currentRun = claimed.run;
+      console.log(`[judge ${boxId}] trial run #${currentRun.runId} (${currentRun.language})`);
+      const runHeartbeat = setInterval(
+        () => {
+          client.heartbeatRun(cfg.workerId, currentRun.runId, cfg.leaseSeconds).catch(() => {
+            /* transient errors are fine; the lease is renewed again later */
+          });
+        },
+        Math.max(1000, Math.floor((cfg.leaseSeconds * 1000) / 3)),
+      );
+      try {
+        const result = await runCode(currentRun, {
+          sandbox,
+          boxId,
+          outputLimitKb: RUN_OUTPUT_LIMIT_KB,
+          compileTimeMs: cfg.compileTimeMs,
+          wallSlackMs: cfg.wallSlackMs,
+        });
+        await client.reportRun(cfg.workerId, currentRun.runId, result);
+        console.log(
+          `[judge ${boxId}] trial run #${currentRun.runId}: ${result.verdict} (${Math.round(result.timeMs)} ms)`,
+        );
+      } catch (err) {
+        console.error(
+          `[judge ${boxId}] trial run #${currentRun.runId} failed: ${(err as Error).message}`,
+        );
+        await sleep(1000);
+      } finally {
+        clearInterval(runHeartbeat);
+      }
+      continue;
+    }
+
+    const job = claimed.job;
     if (!job) {
       await sleep(cfg.pollIntervalMs);
       continue;

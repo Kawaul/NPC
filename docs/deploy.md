@@ -216,11 +216,15 @@ sudo ufw enable
 | โปรแกรมถูก kill ทันที | ตรวจ `isolate.service` (`systemctl status`) และรัน `isolate-check-environment` |
 | login ไม่ผ่านแม้รหัสถูก | ตรวจ `TURNSTILE_*`, นาฬิกาเครื่อง, `COOKIE_SECURE` (ถ้าเข้า http localhost ให้ตั้ง `false`) |
 | เว็บขึ้น error เชื่อม DB ไม่ได้ | `docker compose ... logs postgres`; `DATABASE_URL` ใน web ถูก override เป็น `postgres` service แล้วหรือยัง |
-| สกอร์บอร์ดไม่ขึ้นคะแนน | submission ต้อง `done` และ `finished_at` อยู่ในช่วง `start_at`–`end_at` ของรอบ |
+| สกอร์บอร์ดไม่ขึ้นคะแนน | ต้องมีรอบที่เปิดอยู่ (ไม่ใช่รอบที่หมดเวลา) และ submission ต้อง `status='done'`, `contest_id` ตรงกับรอบ, ส่งภายในช่วงรอบ, เป็นของผู้ใช้ role `contestant` |
+| ทดสอบโค้ด (`code_runs`) ค้าง `queued` | worker ไม่ได้รัน/`API` ไม่ถึง; ดู `journalctl -u npc-judge` (คิวทดสอบใช้ worker เดียวกับ submit) |
+| CSP บล็อกสคริปต์Turnstile | ตรวจ `Content-Security-Policy` ว่า `script-src`/`frame-src` มี `https://challenges.cloudflare.com` (มีใน `next.config.ts` แล้ว) |
 
 ## สิ่งที่ยังต้องทำก่อนใช้งานจริง
 
-- [ ] ทดสอบ end-to-end กับ PostgreSQL + `isolate` จริงบน VM (repo นี้ทดสอบ unit + DirectSandbox แล้ว แต่ยังไม่ได้รัน compose/isolate เต็มรูปแบบใน CI)
+- [ ] ทดสอบ end-to-end กับ PostgreSQL + `isolate` จริงบน VM (repo นี้ทดสอบ unit + integration ผ่าน `DirectSandbox` และทดสอบมือกับ PostgreSQL/เว็บ/worker บนเครื่อง dev แล้ว แต่ยังไม่ได้รัน compose/isolate เต็มรูปแบบ)
+- [x] ตรวจ `Origin`/same-origin, เพิ่ม CSP (production), ตรวจภาษา/รอบใน API และแยกคะแนนตาม `contest_id` (ดู `docs/security.md`)
+- [ ] ตรวจสอบว่า CSP ไม่ขัดกับ Cloudflare Turnstile/Cloudflare Access บนโดเมนจริง
 - [ ] ตั้ง Cloudflare Access หน้าคุม `/admin` และ API หลังบ้าน
 - [ ] เปลี่ยน/ลบรหัสผ่าน demo, ไม่รัน `db:seed` บน production
 - [ ] Backup อัตโนมัติและซ้อม restore
