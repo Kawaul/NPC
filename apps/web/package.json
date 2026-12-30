@@ -12,7 +12,7 @@
     "@npc/db": "*",
     "@npc/problem-format": "*",
     "@npc/shared": "*",
-    "katex": "^0.16.47",
+    "katex": "^0.19.4",
     "next": "^16.5.3",
     "pg": "^8.23.1",
     "react": "^19.3.1",
